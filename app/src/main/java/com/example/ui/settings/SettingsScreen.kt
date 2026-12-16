@@ -34,9 +34,13 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.BuildConfig
 import com.example.ZoyaForegroundService
 import com.example.accessibility.MayaAccessibilityService
@@ -44,6 +48,7 @@ import com.example.guard.TouchGuardManager
 import com.example.memory.MayaMemoryManager
 import com.example.settings.PersonalityMode
 import com.example.settings.UserSettingsManager
+import com.example.settings.VoicePreferencesViewModel
 
 sealed class SettingsSubScreen {
     data object Hub : SettingsSubScreen()
@@ -491,6 +496,15 @@ fun SettingsHubView(
                 )
                 HorizontalDivider(color = Color.White.copy(alpha = 0.05f), modifier = Modifier.padding(horizontal = 16.dp))
                 SettingsListItem(
+                    icon = Icons.Default.RecordVoiceOver,
+                    iconBg = Color(0xFF9333EA),
+                    title = "Voice, Language & Listening",
+                    subtitle = "$voiceName · $language · Wake Word & Pitch",
+                    badge = null,
+                    onClick = onNavigateToVoiceAndLang
+                )
+                HorizontalDivider(color = Color.White.copy(alpha = 0.05f), modifier = Modifier.padding(horizontal = 16.dp))
+                SettingsListItem(
                     icon = Icons.Default.Lock,
                     iconBg = Color(0xFFEF4444),
                     title = "Secret Settings",
@@ -565,16 +579,61 @@ fun SettingsHubView(
                     onClick = onNavigateToAdvancedHub
                 )
                 HorizontalDivider(color = Color.White.copy(alpha = 0.05f), modifier = Modifier.padding(horizontal = 16.dp))
-                val isPorcupineActive = UserSettingsManager.getPorcupineEnabled(context)
-                val currentSensPercent = (UserSettingsManager.getPorcupineSensitivity(context) * 100).toInt()
+                var isPorcupineActive by remember { mutableStateOf(UserSettingsManager.getPorcupineEnabled(context)) }
+                var hubSensitivity by remember { mutableFloatStateOf(UserSettingsManager.getPorcupineSensitivity(context)) }
+                val currentSensPercent = (hubSensitivity * 100).toInt()
+                val sensLabel = UserSettingsManager.getSensitivityPresetLabel(hubSensitivity)
                 SettingsListItem(
                     icon = Icons.Default.Hearing,
                     iconBg = Color(0xFF2563EB),
                     title = "Porcupine Wake Word",
-                    subtitle = if (isPorcupineActive) "Detection ON • Sensitivity: $currentSensPercent%" else "Detection OFF • Built-in acoustic fallback",
-                    badge = if (isPorcupineActive) "$currentSensPercent%" else "OFF",
+                    subtitle = if (isPorcupineActive) "Detection ON • $sensLabel ($currentSensPercent%)" else "Detection OFF • Acoustic fallback ($currentSensPercent%)",
+                    badge = if (isPorcupineActive) "$sensLabel $currentSensPercent%" else "OFF",
                     onClick = onNavigateToPorcupine
                 )
+                // Direct Detection Sensitivity Toggle on Settings Hub
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 70.dp, end = 16.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "High Detection Sensitivity",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = if (hubSensitivity >= 0.78f) "High (90%) — Picks up softer wake words" else "$sensLabel ($currentSensPercent%) — Balanced noise rejection",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 11.sp
+                        )
+                    }
+                    Switch(
+                        checked = hubSensitivity >= 0.78f,
+                        onCheckedChange = { high ->
+                            val newSensitivity = if (high) 0.90f else 0.65f
+                            hubSensitivity = newSensitivity
+                            UserSettingsManager.setPorcupineSensitivity(context, newSensitivity)
+                            ZoyaForegroundService.reloadWakeWordEngine()
+                            Toast.makeText(
+                                context,
+                                if (high) "Detection sensitivity: High (90%)" else "Detection sensitivity: Balanced (65%)",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        modifier = Modifier.testTag("hub_porcupine_sensitivity_toggle"),
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = Color(0xFF2563EB),
+                            uncheckedThumbColor = Color.Gray,
+                            uncheckedTrackColor = Color(0xFF1E1738)
+                        )
+                    )
+                }
                 HorizontalDivider(color = Color.White.copy(alpha = 0.05f), modifier = Modifier.padding(horizontal = 16.dp))
                 SettingsListItem(
                     icon = Icons.Default.Email,
@@ -627,9 +686,11 @@ fun SettingsHubView(
 @Composable
 fun VoiceAndLanguageScreen(
     onNavigateBack: () -> Unit,
-    onNavigateToPorcupine: () -> Unit = {}
+    onNavigateToPorcupine: () -> Unit = {},
+    voiceViewModel: VoicePreferencesViewModel = viewModel()
 ) {
     val context = LocalContext.current
+    val voiceUiState by voiceViewModel.uiState.collectAsStateWithLifecycle()
 
     var assistantName by remember { mutableStateOf(UserSettingsManager.getAssistantName(context)) }
     var userName by remember { mutableStateOf(UserSettingsManager.getUserName(context)) }
@@ -639,8 +700,6 @@ fun VoiceAndLanguageScreen(
 
     var selectedVoice by remember { mutableStateOf(UserSettingsManager.getVoiceName(context)) }
     var voiceModel by remember { mutableStateOf(UserSettingsManager.getVoiceModel(context)) }
-    var speechSpeed by remember { mutableFloatStateOf(UserSettingsManager.getSpeechSpeed(context)) }
-    var voiceVolume by remember { mutableFloatStateOf(UserSettingsManager.getVoiceVolume(context)) }
 
     var listenOnOpen by remember { mutableStateOf(UserSettingsManager.getListenOnOpen(context)) }
     var wakeWordEnabled by remember { mutableStateOf(UserSettingsManager.getWakeWordEnabled(context)) }
@@ -770,7 +829,7 @@ fun VoiceAndLanguageScreen(
                     icon = Icons.Default.RecordVoiceOver,
                     iconBg = Color(0xFF7E22CE),
                     title = "Voice",
-                    subtitle = "$selectedVoice - Firm",
+                    subtitle = "$selectedVoice • Cute & Sweet Female",
                     badge = null,
                     onClick = { showVoiceDialog = true }
                 )
@@ -782,9 +841,85 @@ fun VoiceAndLanguageScreen(
                     subtitle = voiceModel,
                     badge = null,
                     onClick = {
-                        Toast.makeText(context, "Gemini 2.0 Flash Live is pre-selected for real-time speech", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Gemini Neural Voice + Live Speech is active", Toast.LENGTH_SHORT).show()
                     }
                 )
+                HorizontalDivider(color = Color.White.copy(alpha = 0.05f), modifier = Modifier.padding(horizontal = 16.dp))
+
+                // Cute & Emotional Neural Voice Toggle
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 56.dp)
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .background(Color(0xFFEC4899), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.Favorite,
+                                contentDescription = "Cute Emotional Neural Voice",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                "Cute & Emotional Neural Voice",
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                "Natural sweet female tone with genuine feelings",
+                                color = Color(0xFFA594C8),
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = voiceUiState.naturalNeuralTtsEnabled,
+                        onCheckedChange = { voiceViewModel.setNaturalNeuralTtsEnabled(it) },
+                        modifier = Modifier.testTag("voice_settings_neural_tts_toggle")
+                    )
+                }
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.05f), modifier = Modifier.padding(horizontal = 16.dp))
+
+                // 1-Tap Offline Hindi Female TTS Installer
+                SettingsListItem(
+                    icon = Icons.Default.Download,
+                    iconBg = if (voiceUiState.isOfflineHindiNeuralInstalled) Color(0xFF059669) else Color(0xFF0284C7),
+                    title = "Offline Natural Hindi TTS",
+                    subtitle = if (voiceUiState.isOfflineHindiNeuralInstalled) {
+                        "Google HD Hindi Female Voice installed"
+                    } else {
+                        "Tap to install Google Hindi Female voice pack"
+                    },
+                    badge = if (voiceUiState.isOfflineHindiNeuralInstalled) "Ready ✓" else "Install HD",
+                    onClick = {
+                        val launched = voiceViewModel.installOfflineHindiTts()
+                        if (!launched) {
+                            Toast.makeText(
+                                context,
+                                "Please install Google Speech Services from Play Store for offline Hindi voice",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    },
+                    modifier = Modifier.testTag("voice_settings_install_tts_button")
+                )
+
                 HorizontalDivider(color = Color.White.copy(alpha = 0.05f), modifier = Modifier.padding(horizontal = 16.dp))
 
                 // Speech Speed Slider
@@ -806,19 +941,51 @@ fun VoiceAndLanguageScreen(
                             Spacer(modifier = Modifier.width(12.dp))
                             Text("Speech speed", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                         }
-                        Text(String.format("%.2fx", speechSpeed), color = Color(0xFFC084FC), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Text(String.format("%.2fx", voiceUiState.speechRate), color = Color(0xFFC084FC), fontSize = 14.sp, fontWeight = FontWeight.Bold)
                     }
                     Slider(
-                        value = speechSpeed,
-                        onValueChange = {
-                            speechSpeed = it
-                            UserSettingsManager.setSpeechSpeed(context, it)
-                        },
-                        valueRange = 0.5f..1.5f,
-                        steps = 9,
+                        value = voiceUiState.speechRate,
+                        onValueChange = { voiceViewModel.setSpeechRate(it) },
+                        valueRange = 0.6f..1.5f,
+                        steps = 8,
                         colors = SliderDefaults.colors(
                             thumbColor = Color(0xFFC084FC),
                             activeTrackColor = Color(0xFF9333EA),
+                            inactiveTrackColor = Color(0xFF2D1B4E)
+                        )
+                    )
+                }
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.05f), modifier = Modifier.padding(horizontal = 16.dp))
+
+                // Voice Pitch Slider
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .background(Color(0xFF9333EA), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.GraphicEq, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text("Female voice pitch", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        }
+                        Text(String.format("%.2f", voiceUiState.pitch), color = Color(0xFFC084FC), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Slider(
+                        value = voiceUiState.pitch,
+                        onValueChange = { voiceViewModel.setPitch(it) },
+                        valueRange = 0.80f..1.40f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color(0xFFF472B6),
+                            activeTrackColor = Color(0xFFEC4899),
                             inactiveTrackColor = Color(0xFF2D1B4E)
                         )
                     )
@@ -845,14 +1012,11 @@ fun VoiceAndLanguageScreen(
                             Spacer(modifier = Modifier.width(12.dp))
                             Text("Voice volume", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                         }
-                        Text("${(voiceVolume * 100).toInt()}%", color = Color(0xFFC084FC), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Text("${(voiceUiState.voiceVolume * 100).toInt()}%", color = Color(0xFFC084FC), fontSize = 14.sp, fontWeight = FontWeight.Bold)
                     }
                     Slider(
-                        value = voiceVolume,
-                        onValueChange = {
-                            voiceVolume = it
-                            UserSettingsManager.setVoiceVolume(context, it)
-                        },
+                        value = voiceUiState.voiceVolume,
+                        onValueChange = { voiceViewModel.setVoiceVolume(it) },
                         valueRange = 0.1f..1.0f,
                         steps = 8,
                         colors = SliderDefaults.colors(
@@ -861,6 +1025,18 @@ fun VoiceAndLanguageScreen(
                             inactiveTrackColor = Color(0xFF2D1B4E)
                         )
                     )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Button(
+                        onClick = { voiceViewModel.testVoice() },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED)),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("voice_settings_test_button")
+                    ) {
+                        Text("🔊 प्यारी वूमेन वॉइस टेस्ट करें", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
@@ -953,10 +1129,63 @@ fun VoiceAndLanguageScreen(
                         onCheckedChange = {
                             wakeWordEnabled = it
                             UserSettingsManager.setWakeWordEnabled(context, it)
+                            ZoyaForegroundService.reloadWakeWordEngine()
                         },
+                        modifier = Modifier.testTag("voice_background_wake_toggle"),
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.White,
                             checkedTrackColor = Color(0xFFA855F7),
+                            uncheckedThumbColor = Color.Gray,
+                            uncheckedTrackColor = Color(0xFF1E1738)
+                        )
+                    )
+                }
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.05f), modifier = Modifier.padding(horizontal = 16.dp))
+
+                // Quick Detection Sensitivity Toggle in Voice & Listening
+                var listeningSensitivity by remember { mutableFloatStateOf(UserSettingsManager.getPorcupineSensitivity(context)) }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .background(Color(0xFF1D4ED8), RoundedCornerShape(12.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Tune, contentDescription = "Detection sensitivity", tint = Color.White, modifier = Modifier.size(22.dp))
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text("High Wake Sensitivity", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                text = "Current: ${UserSettingsManager.getSensitivityPresetLabel(listeningSensitivity)} (${(listeningSensitivity * 100).toInt()}%)",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = listeningSensitivity >= 0.78f,
+                        onCheckedChange = { high ->
+                            val updated = if (high) 0.90f else 0.65f
+                            listeningSensitivity = updated
+                            UserSettingsManager.setPorcupineSensitivity(context, updated)
+                            ZoyaForegroundService.reloadWakeWordEngine()
+                        },
+                        modifier = Modifier.testTag("listening_sensitivity_toggle"),
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = Color(0xFF2563EB),
                             uncheckedThumbColor = Color.Gray,
                             uncheckedTrackColor = Color(0xFF1E1738)
                         )
@@ -1303,44 +1532,50 @@ fun VoiceAndLanguageScreen(
     // DIALOG: VOICE SELECTION
     if (showVoiceDialog) {
         val voiceOptions = listOf(
-            "Aoede" to "मीठी वूमेन आवाज़ (Default)",
-            "Pari" to "परियों जैसी कोमल आवाज़",
-            "Zoya" to "गर्मजोशी और प्यार भरी",
-            "Kavya" to "स्पष्ट और मधुर आवाज़",
-            "Kore" to "चुलबुली और नटखट",
-            "Leda" to "शांत और सौम्य"
+            "Aoede" to "मीठी, क्यूट और नेचुरल वूमेन आवाज़ (Default)",
+            "Pari" to "परियों जैसी क्यूट और कोमल आवाज़ (Leda Neural)",
+            "Zoya" to "गर्मजोशी, प्यार और इमोशंस से भरी (Sulafat Neural)",
+            "Kavya" to "सॉफ्ट, केयरिंग और मधुर आवाज़ (Achernar Neural)",
+            "Laomedeia" to "खुशमिजाज, प्यारी और चंचल आवाज़",
+            "Vindemiatrix" to "शांत, सौम्य और दिल को छूने वाली आवाज़",
+            "Despina" to "स्मूद, एक्सप्रेसिव और स्मार्ट आवाज़",
+            "Kore" to "चुलबुली और साफ वूमेन आवाज़",
+            "Pulcherrima" to "सुरमयी और मखमली आवाज़",
+            "Zephyr" to "एनर्जेटिक और रोमांटिक आवाज़"
         )
         AlertDialog(
             onDismissRequest = { showVoiceDialog = false },
             containerColor = Color(0xFF1A1530),
-            title = { Text("Choose Sweet Voice", color = Color.White, fontWeight = FontWeight.Bold) },
+            title = { Text("Choose Cute & Sweet Voice", color = Color.White, fontWeight = FontWeight.Bold) },
             text = {
-                Column {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 380.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
                     voiceOptions.forEach { (vKey, vLabel) ->
+                        val selectAndPreview = {
+                            selectedVoice = vKey
+                            voiceViewModel.setVoicePersona(vKey)
+                            com.example.live.MayaSpeaker.speak(
+                                context = context,
+                                text = "नमस्ते बाबू! कैसी लगी आपको मेरी यह प्यारी और नेचुरल $vKey आवाज़?",
+                                flush = true,
+                                mood = com.example.emotion.MayaMood.LOVING
+                            )
+                            showVoiceDialog = false
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
-                                    selectedVoice = vKey
-                                    UserSettingsManager.setVoiceName(context, vKey)
-                                    UserSettingsManager.setVoicePersona(context, vKey)
-                                    com.example.live.MayaSpeaker.applyVoiceSettings(context)
-                                    com.example.live.MayaSpeaker.speak(context, "नमस्ते बाबू! कैसी लगी आपको यह प्यारी सी $vKey आवाज़?")
-                                    showVoiceDialog = false
-                                }
-                                .padding(vertical = 8.dp),
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clickable { selectAndPreview() }
+                                .padding(vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             RadioButton(
                                 selected = selectedVoice.equals(vKey, ignoreCase = true),
-                                onClick = {
-                                    selectedVoice = vKey
-                                    UserSettingsManager.setVoiceName(context, vKey)
-                                    UserSettingsManager.setVoicePersona(context, vKey)
-                                    com.example.live.MayaSpeaker.applyVoiceSettings(context)
-                                    com.example.live.MayaSpeaker.speak(context, "नमस्ते बाबू! कैसी लगी आपको यह प्यारी सी $vKey आवाज़?")
-                                    showVoiceDialog = false
-                                },
+                                onClick = { selectAndPreview() },
                                 colors = RadioButtonDefaults.colors(selectedColor = Color(0xFFC084FC))
                             )
                             Spacer(modifier = Modifier.width(8.dp))
@@ -2201,11 +2436,13 @@ fun SettingsListItem(
     title: String,
     subtitle: String?,
     badge: String?,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2268,15 +2505,15 @@ fun PorcupineWakeWordScreen(onNavigateBack: () -> Unit) {
     val context = LocalContext.current
     var isPorcupineEnabled by remember { mutableStateOf(UserSettingsManager.getPorcupineEnabled(context)) }
     var sensitivity by remember { mutableFloatStateOf(UserSettingsManager.getPorcupineSensitivity(context)) }
+    var quietServiceNotification by remember { mutableStateOf(UserSettingsManager.getQuietServiceNotification(context)) }
     var accessKey by remember { mutableStateOf(UserSettingsManager.getPicoVoiceAccessKey(context)) }
     var keywordFile by remember { mutableStateOf(UserSettingsManager.getPicoVoiceKeywordFile(context)) }
 
     var isKeyHidden by remember { mutableStateOf(true) }
     var keyInputValue by remember { mutableStateOf(accessKey) }
-    var isTestListening by remember { mutableStateOf(false) }
-    var testTriggeredText by remember { mutableStateOf<String?>(null) }
 
     val currentPercent = (sensitivity * 100).toInt()
+    val isHighSensitivity = sensitivity >= 0.78f
 
     Column(
         modifier = Modifier
@@ -2296,8 +2533,9 @@ fun PorcupineWakeWordScreen(onNavigateBack: () -> Unit) {
             IconButton(
                 onClick = onNavigateBack,
                 modifier = Modifier
-                    .size(42.dp)
+                    .size(48.dp)
                     .background(Color(0xFF1E1738), RoundedCornerShape(12.dp))
+                    .testTag("porcupine_back_button")
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -2361,7 +2599,7 @@ fun PorcupineWakeWordScreen(onNavigateBack: () -> Unit) {
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = if (isPorcupineEnabled) "Active on-device • 0% Battery Drain" else "Engine turned off • Standby",
+                                text = if (isPorcupineEnabled) "Active on-device • Always ready" else "Engine turned off • Acoustic fallback",
                                 color = if (isPorcupineEnabled) Color(0xFF4ADE80) else Color(0xFF94A3B8),
                                 fontSize = 12.sp
                             )
@@ -2380,9 +2618,50 @@ fun PorcupineWakeWordScreen(onNavigateBack: () -> Unit) {
                                 Toast.LENGTH_SHORT
                             ).show()
                         },
+                        modifier = Modifier.testTag("porcupine_master_toggle"),
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.White,
                             checkedTrackColor = Color(0xFF2563EB),
+                            uncheckedThumbColor = Color.Gray,
+                            uncheckedTrackColor = Color(0xFF1E1738)
+                        )
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Silent Foreground Notification Toggle (prevents UI notification noise)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Silent Background Service",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Keeps Porcupine alive without constant mic notification UI noise",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 11.sp
+                        )
+                    }
+                    Switch(
+                        checked = quietServiceNotification,
+                        onCheckedChange = { quiet ->
+                            quietServiceNotification = quiet
+                            UserSettingsManager.setQuietServiceNotification(context, quiet)
+                            ZoyaForegroundService.reloadWakeWordEngine()
+                        },
+                        modifier = Modifier.testTag("quiet_service_notification_toggle"),
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = Color(0xFF10B981),
                             uncheckedThumbColor = Color.Gray,
                             uncheckedTrackColor = Color(0xFF1E1738)
                         )
@@ -2403,8 +2682,8 @@ fun PorcupineWakeWordScreen(onNavigateBack: () -> Unit) {
                     ) {
                         Text(
                             text = if (isPorcupineEnabled && accessKey.isNotBlank()) "⚡ PICOVOICE NEURAL ENGINE ACTIVE"
-                            else if (isPorcupineEnabled) "ℹ️ ACCESS KEY REQUIRED (RUNNING ACOUSTIC DETECTOR)"
-                            else "💤 STANDBY (WAKE WORD DETECTION DISABLED)",
+                            else if (isPorcupineEnabled) "ℹ️ ACCESS KEY OPTIONAL (RUNNING ACOUSTIC DETECTOR)"
+                            else "💤 STANDBY (PORCUPINE DISABLED)",
                             color = if (isPorcupineEnabled && accessKey.isNotBlank()) Color(0xFF6EE7B7) else Color(0xFF94A3B8),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
@@ -2416,7 +2695,7 @@ fun PorcupineWakeWordScreen(onNavigateBack: () -> Unit) {
 
         Spacer(modifier = Modifier.height(20.dp))
 
-        // 2. DETECTION SENSITIVITY SLIDER & PRESETS (Core Requirement)
+        // 2. DETECTION SENSITIVITY TOGGLE, PRESETS & FINE SLIDER
         SectionHeader(
             title = "DETECTION SENSITIVITY",
             subtitle = "माइक्रोफ़ोन सेंसिटिविटी लेवल एडजस्ट करें"
@@ -2430,6 +2709,49 @@ fun PorcupineWakeWordScreen(onNavigateBack: () -> Unit) {
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(18.dp)) {
+                // Quick Detection Sensitivity Mode Toggle Switch
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "High Sensitivity Boost",
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (isHighSensitivity) "Boost ON (90%) — Detects quiet or distant voice"
+                            else "Balanced (${currentPercent}%) — Reduces false triggers",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 11.sp
+                        )
+                    }
+                    Switch(
+                        checked = isHighSensitivity,
+                        onCheckedChange = { high ->
+                            val updated = if (high) 0.90f else 0.65f
+                            sensitivity = updated
+                            UserSettingsManager.setPorcupineSensitivity(context, updated)
+                            ZoyaForegroundService.reloadWakeWordEngine()
+                        },
+                        modifier = Modifier.testTag("porcupine_high_sensitivity_toggle"),
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = Color(0xFF7C3AED),
+                            uncheckedThumbColor = Color.Gray,
+                            uncheckedTrackColor = Color(0xFF1E1738)
+                        )
+                    )
+                }
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
+                Spacer(modifier = Modifier.height(12.dp))
+
                 // Header with current sensitivity badge
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2443,19 +2765,19 @@ fun PorcupineWakeWordScreen(onNavigateBack: () -> Unit) {
                                 .background(Color(0xFF2563EB), CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.Tune, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.Tune, contentDescription = "Sensitivity level", tint = Color.White, modifier = Modifier.size(18.dp))
                         }
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
-                            Text("Sensitivity Level", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Text("Fine Sensitivity Level", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                             Text("Default: 0.70 (70%)", color = Color(0xFF94A3B8), fontSize = 11.sp)
                         }
                     }
 
                     Surface(
                         color = when {
-                            sensitivity >= 0.80f -> Color(0xFF7C3AED)
-                            sensitivity >= 0.50f -> Color(0xFF2563EB)
+                            sensitivity >= 0.78f -> Color(0xFF7C3AED)
+                            sensitivity >= 0.45f -> Color(0xFF2563EB)
                             else -> Color(0xFF0F766E)
                         },
                         shape = RoundedCornerShape(8.dp)
@@ -2470,7 +2792,7 @@ fun PorcupineWakeWordScreen(onNavigateBack: () -> Unit) {
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
                 // The Interactive Slider
                 Slider(
@@ -2490,7 +2812,9 @@ fun PorcupineWakeWordScreen(onNavigateBack: () -> Unit) {
                         activeTrackColor = Color(0xFF2563EB),
                         inactiveTrackColor = Color(0xFF231C3D)
                     ),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("porcupine_sensitivity_slider")
                 )
 
                 // Dynamic Sensitivity Explanation based on value
@@ -2503,8 +2827,8 @@ fun PorcupineWakeWordScreen(onNavigateBack: () -> Unit) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = when {
-                                    sensitivity < 0.40f -> "🔉 कम सेंसिटिविटी (Low Sensitivity)"
-                                    sensitivity in 0.40f..0.75f -> "🎯 संतुलित स्तर (Balanced Sensitivity)"
+                                    sensitivity < 0.45f -> "🔉 कम सेंसिटिविटी (Low Sensitivity)"
+                                    sensitivity < 0.78f -> "🎯 संतुलित स्तर (Balanced Sensitivity)"
                                     else -> "🔊 उच्च सेंसिटिविटी (High Sensitivity)"
                                 },
                                 color = Color(0xFFC084FC),
@@ -2515,9 +2839,9 @@ fun PorcupineWakeWordScreen(onNavigateBack: () -> Unit) {
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = when {
-                                sensitivity < 0.40f ->
+                                sensitivity < 0.45f ->
                                     "शोरगुल वाले कमरे या गाड़ी में अनचाहे ट्रिगर को रोकता है। पास आकर स्पष्ट आवाज़ में 'Ok Maya' बोलना होगा।"
-                                sensitivity in 0.40f..0.75f ->
+                                sensitivity < 0.78f ->
                                     "दैनिक उपयोग के लिए सबसे अनुशंसित (Recommended)। 1 से 3 मीटर की सामान्य दूरी से आवाज़ आसानी से पहचान लेता है।"
                                 else ->
                                     "हल्की फुसफुसाहट (whispers) या दूर कमरे से भी ट्रिगर कर सकता है। शांत वातावरण के लिए सर्वोत्तम है।"
@@ -2531,46 +2855,54 @@ fun PorcupineWakeWordScreen(onNavigateBack: () -> Unit) {
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // 1-Tap Preset Sensitivity Chips
-                Text("Quick Preset Levels (एक-टैप प्रीसेट):", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                // 1-Tap Mode Toggle Chips (Low / Balanced / High)
+                Text("Sensitivity Mode (मोड बदलें):", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 Spacer(modifier = Modifier.height(8.dp))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val presets = listOf(
-                        Pair("0.35", 0.35f),
-                        Pair("0.50", 0.50f),
-                        Pair("0.70 ⭐", 0.70f),
-                        Pair("0.85", 0.85f),
-                        Pair("0.95", 0.95f)
+                        Triple("Low (35%)", 0.35f, "sensitivity_chip_low"),
+                        Triple("Balanced (65%)", 0.65f, "sensitivity_chip_balanced"),
+                        Triple("High (90%)", 0.90f, "sensitivity_chip_high")
                     )
-                    presets.forEach { (label, value) ->
-                        val isSelected = Math.abs(sensitivity - value) < 0.03f
+                    presets.forEach { (label, value, tag) ->
+                        val isSelected = when (tag) {
+                            "sensitivity_chip_low" -> sensitivity < 0.45f
+                            "sensitivity_chip_balanced" -> sensitivity in 0.45f..0.779f
+                            else -> sensitivity >= 0.78f
+                        }
                         Surface(
                             color = if (isSelected) Color(0xFF2563EB) else Color(0xFF1E1738),
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(10.dp),
                             border = if (isSelected) BorderStroke(1.dp, Color(0xFF38BDF8)) else null,
                             modifier = Modifier
                                 .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag(tag)
                                 .clickable {
                                     sensitivity = value
                                     UserSettingsManager.setPorcupineSensitivity(context, value)
                                     ZoyaForegroundService.reloadWakeWordEngine()
-                                    Toast.makeText(context, "सेंसिटिविटी $label सेट हो गई!", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "Sensitivity set to $label", Toast.LENGTH_SHORT).show()
                                 }
                         ) {
-                            Text(
-                                text = label,
-                                color = if (isSelected) Color.White else Color(0xFF94A3B8),
-                                fontSize = 11.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                            Box(
+                                contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .padding(vertical = 6.dp)
-                                    .fillMaxWidth(),
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                            )
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (isSelected) Color.White else Color(0xFF94A3B8),
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                )
+                            }
                         }
                     }
                 }
@@ -2654,9 +2986,17 @@ fun PorcupineWakeWordScreen(onNavigateBack: () -> Unit) {
                     onValueChange = { keyInputValue = it },
                     placeholder = { Text("Paste your Picovoice AccessKey here...", color = Color.Gray, fontSize = 12.sp) },
                     singleLine = true,
+                    visualTransformation = if (isKeyHidden) PasswordVisualTransformation() else VisualTransformation.None,
                     trailingIcon = {
-                        IconButton(onClick = { isKeyHidden = !isKeyHidden }) {
-                            Text(if (isKeyHidden) "👁️" else "🙈", fontSize = 14.sp)
+                        IconButton(
+                            onClick = { isKeyHidden = !isKeyHidden },
+                            modifier = Modifier.testTag("toggle_access_key_visibility")
+                        ) {
+                            Icon(
+                                imageVector = if (isKeyHidden) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                contentDescription = if (isKeyHidden) "Show AccessKey" else "Hide AccessKey",
+                                tint = Color(0xFF94A3B8)
+                            )
                         }
                     },
                     colors = OutlinedTextFieldDefaults.colors(
@@ -2665,7 +3005,9 @@ fun PorcupineWakeWordScreen(onNavigateBack: () -> Unit) {
                         focusedBorderColor = Color(0xFF38BDF8),
                         unfocusedBorderColor = Color(0xFF281E4B)
                     ),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("porcupine_access_key_input")
                 )
 
                 Spacer(modifier = Modifier.height(10.dp))
@@ -2762,6 +3104,7 @@ fun PorcupineWakeWordScreen(onNavigateBack: () -> Unit) {
                     onClick = {
                         UserSettingsManager.setPorcupineEnabled(context, isPorcupineEnabled)
                         UserSettingsManager.setPorcupineSensitivity(context, sensitivity)
+                        UserSettingsManager.setQuietServiceNotification(context, quietServiceNotification)
                         ZoyaForegroundService.reloadWakeWordEngine()
                         Toast.makeText(
                             context,
@@ -2771,9 +3114,12 @@ fun PorcupineWakeWordScreen(onNavigateBack: () -> Unit) {
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("porcupine_apply_reload_button")
                 ) {
-                    Icon(Icons.Default.Refresh, contentDescription = null, tint = Color.Black, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Default.Refresh, contentDescription = "Apply and reload wake word engine", tint = Color.Black, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = "⚡ Apply & Reload Wake Word Engine",

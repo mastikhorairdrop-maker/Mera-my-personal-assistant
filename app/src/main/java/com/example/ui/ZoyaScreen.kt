@@ -52,8 +52,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.widget.Toast
@@ -119,6 +121,9 @@ fun HomeScreen(onNavigateToChat: () -> Unit) {
     var serviceStarted by remember { mutableStateOf(ZoyaForegroundService.activeService != null) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showMemoriesDialog by remember { mutableStateOf(false) }
+    val showYouTubeStudio by com.example.creator.YouTubeVideoCreator.showStudioDialog.collectAsStateWithLifecycle()
+    val videoCreationState by com.example.creator.YouTubeVideoCreator.state.collectAsStateWithLifecycle()
+    val agentState by com.example.agent.MayaTaskAgent.state.collectAsStateWithLifecycle()
     var queryInput by remember { mutableStateOf("") }
     var selectedTab by remember { mutableIntStateOf(0) }
     var showHeartEmoji by remember { mutableStateOf(false) }
@@ -174,10 +179,11 @@ fun HomeScreen(onNavigateToChat: () -> Unit) {
     val dayFormat = SimpleDateFormat("dd", Locale.getDefault()).format(Date())
     val monthDayFormat = SimpleDateFormat("EEE, MMM", Locale.getDefault()).format(Date())
 
-    BackHandler(enabled = selectedTab != 0 || showSettingsDialog || showMemoriesDialog) {
+    BackHandler(enabled = selectedTab != 0 || showSettingsDialog || showMemoriesDialog || showYouTubeStudio) {
         selectedTab = 0
         showSettingsDialog = false
         showMemoriesDialog = false
+        com.example.creator.YouTubeVideoCreator.closeStudioDialog()
     }
 
     Box(
@@ -297,21 +303,22 @@ fun HomeScreen(onNavigateToChat: () -> Unit) {
                         }
                     }
 
-                    // Energy badge
+                    // AI YouTube Story Video Studio Launcher
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
-                            .background(Color(0xFF1E1E2E), RoundedCornerShape(16.dp))
-                            .border(1.dp, Color(0xFF80D8FF).copy(alpha = 0.3f), RoundedCornerShape(16.dp))
-                            .clickable { showSettingsDialog = true }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .testTag("yt_studio_launcher")
+                            .background(Color(0xFF28121E), RoundedCornerShape(16.dp))
+                            .border(1.dp, Color(0xFFFF007F).copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                            .clickable { com.example.creator.YouTubeVideoCreator.openStudioDialog() }
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
                     ) {
-                        Text("⚡", fontSize = 11.sp)
+                        Text("🎬", fontSize = 11.sp)
                         Spacer(modifier = Modifier.width(3.dp))
                         Text(
-                            "2",
+                            "YT Studio",
                             color = Color.White,
-                            fontSize = 11.sp,
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -568,18 +575,106 @@ fun HomeScreen(onNavigateToChat: () -> Unit) {
                     }
                 )
                 QuickActionPill(
-                    icon = "🛡️",
-                    label = "टच गार्ड",
+                    icon = "🤖",
+                    label = "ऑटो टास्क",
                     modifier = Modifier.weight(1f),
                     onClick = {
-                        if (!serviceStarted) {
-                            val intent = Intent(context, ZoyaForegroundService::class.java)
-                            ContextCompat.startForegroundService(context, intent)
-                            serviceStarted = true
-                        }
-                        ZoyaForegroundService.activeService?.sendTextMessage("टच गार्ड चालू करो")
+                        queryInput = "Flipkart से मेरे लिए 7 नंबर का ब्लैक शूज़ ऑर्डर करो"
+                        Toast.makeText(
+                            context,
+                            "बड़ा मल्टी-स्टेप टास्क तैयार है — Send दबाएं या अपना टास्क लिखें!",
+                            Toast.LENGTH_SHORT
+                        ).show()
                     }
                 )
+            }
+
+            // AUTONOMOUS MULTI-STEP AGENT STATUS CARD (Live Step-by-Step Tracker inside HomeScreen)
+            AnimatedVisibility(visible = agentState.isActive || agentState.finalSummary != null) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("autonomous_agent_status_card"),
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xFF121629),
+                    border = BorderStroke(
+                        1.dp,
+                        if (agentState.awaitingConfirmation) Color(0xFFFFD600) else Color(0xFF00E5FF).copy(alpha = 0.7f)
+                    )
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "✨ MAYA AUTONOMOUS AGENT • ${agentState.statusBadge}",
+                                color = Color(0xFF00E5FF),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${agentState.currentStepNumber}/${agentState.estimatedTotalSteps.coerceAtLeast(agentState.currentStepNumber)} steps",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = agentState.currentStepTitle.ifBlank { agentState.finalSummary ?: "" },
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (agentState.awaitingConfirmation) {
+                                Button(
+                                    onClick = { com.example.agent.MayaTaskAgent.confirmPendingAction(true) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 40.dp)
+                                        .testTag("agent_confirm_button"),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E676)),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text("✓ Confirm", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                }
+                            }
+                            if (agentState.isActive) {
+                                OutlinedButton(
+                                    onClick = { com.example.agent.MayaTaskAgent.stopTask() },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 40.dp)
+                                        .testTag("agent_stop_button"),
+                                    border = BorderStroke(1.dp, Color(0xFFFF5252)),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text("Stop Task", color = Color(0xFFFF8A80), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { com.example.agent.MayaTaskAgent.dismissSummary() },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 40.dp),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text("Dismiss", color = Color.LightGray, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             // POWER, SLEEP & BATTERY SAVER CARD (सुलाएं • बंद करें • लाइट कंट्रोल)
@@ -987,16 +1082,24 @@ fun HomeScreen(onNavigateToChat: () -> Unit) {
                 if (queryInput.isNotBlank()) {
                     IconButton(
                         onClick = {
-                            ZoyaForegroundService.activeService?.sendTextMessage(queryInput.trim())
+                            val prompt = queryInput.trim()
                             queryInput = ""
+                            val svc = ZoyaForegroundService.activeService
+                            if (svc != null) {
+                                svc.sendTextMessage(prompt)
+                            } else {
+                                com.example.agent.MayaTaskAgent.startTask(context, prompt)
+                            }
                         },
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("home_send_command_button")
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Send,
-                            contentDescription = "Send",
+                            contentDescription = "Send command",
                             tint = Color(0xFF00E5FF),
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -1169,6 +1272,34 @@ fun HomeScreen(onNavigateToChat: () -> Unit) {
             ) {
                 MayaMemoriesDialog(
                     onDismiss = { showMemoriesDialog = false }
+                )
+            }
+        }
+
+        // AI YOUTUBE STORY & VIDEO STUDIO DIALOG
+        AnimatedVisibility(
+            visible = showYouTubeStudio,
+            enter = fadeIn(tween(200)),
+            exit = fadeOut(tween(200))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.88f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { com.example.creator.YouTubeVideoCreator.closeStudioDialog() }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                YouTubeVideoStudioDialog(
+                    state = videoCreationState,
+                    onCreateVideo = { topic ->
+                        val toolEngine = com.example.tools.ToolExecutionEngine(context)
+                        toolEngine.createYouTubeStoryVideo(topic)
+                    },
+                    onDismiss = { com.example.creator.YouTubeVideoCreator.closeStudioDialog() }
                 )
             }
         }
@@ -2447,13 +2578,13 @@ fun MayaMemoriesDialog(onDismiss: () -> Unit) {
             confirmButton = {
                 Button(
                     onClick = {
-                        if (selectedTab == 0) {
-                            com.example.memory.MayaMemoryManager.clearAllMemories()
-                        } else {
-                            com.example.memory.MayaMemoryManager.clearAllChats()
+                        when (selectedTab) {
+                            0 -> com.example.memory.MayaMemoryManager.clearAllMemories()
+                            1 -> com.example.memory.MayaMemoryManager.clearAllChats()
+                            2 -> com.example.memory.EmotionalPatternManager.clearAllEmotionalHistory()
                         }
                         showConfirmClearDialog = false
-                        android.widget.Toast.makeText(context, "सभी यादें मिटा दी गईं", android.widget.Toast.LENGTH_SHORT).show()
+                        android.widget.Toast.makeText(context, "डेटा मिटा दिया गया", android.widget.Toast.LENGTH_SHORT).show()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF5252))
                 ) {
@@ -2500,7 +2631,7 @@ fun MayaMemoriesDialog(onDismiss: () -> Unit) {
                 }
 
                 Text(
-                    text = "💭 यादें और बातचीत",
+                    text = "💭 यादें & भावनाएँ",
                     color = Color.White,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold
@@ -2516,12 +2647,14 @@ fun MayaMemoriesDialog(onDismiss: () -> Unit) {
 
             HorizontalDivider(color = Color.White.copy(alpha = 0.1f), modifier = Modifier.padding(vertical = 10.dp))
 
-            // Tab switch: Yaadein vs Chat History
+            val emotionalLogs by com.example.memory.EmotionalPatternManager.logsFlow.collectAsState()
+
+            // Tab switch: Yaadein vs Chat History vs Emotional Journey
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Color(0xFF1E2030), RoundedCornerShape(12.dp))
-                    .padding(4.dp)
+                    .padding(3.dp)
             ) {
                 Button(
                     onClick = { selectedTab = 0 },
@@ -2529,9 +2662,10 @@ fun MayaMemoriesDialog(onDismiss: () -> Unit) {
                         containerColor = if (selectedTab == 0) Color(0xFF00E5FF) else Color.Transparent
                     ),
                     shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
                 ) {
-                    Text("यादें (${memories.size})", color = if (selectedTab == 0) Color.Black else Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text("यादें (${memories.size})", color = if (selectedTab == 0) Color.Black else Color.White, fontWeight = FontWeight.Bold, fontSize = 11.sp)
                 }
                 Button(
                     onClick = { selectedTab = 1 },
@@ -2539,9 +2673,21 @@ fun MayaMemoriesDialog(onDismiss: () -> Unit) {
                         containerColor = if (selectedTab == 1) Color(0xFF00E5FF) else Color.Transparent
                     ),
                     shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
                 ) {
-                    Text("बातचीत (${chatHistory.size})", color = if (selectedTab == 1) Color.Black else Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text("बातें (${chatHistory.size})", color = if (selectedTab == 1) Color.Black else Color.White, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                }
+                Button(
+                    onClick = { selectedTab = 2 },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (selectedTab == 2) Color(0xFF00E5FF) else Color.Transparent
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+                ) {
+                    Text("मिज़ाज (${emotionalLogs.size})", color = if (selectedTab == 2) Color.Black else Color.White, fontWeight = FontWeight.Bold, fontSize = 11.sp)
                 }
             }
 
@@ -2670,6 +2816,75 @@ fun MayaMemoriesDialog(onDismiss: () -> Unit) {
                 }
             }
 
+            if (selectedTab == 2) {
+                // Emotional Patterns & Empathy View
+                val emotionalTrend by com.example.memory.EmotionalPatternManager.trendFlow.collectAsState()
+                val emotionalEntries by com.example.memory.EmotionalPatternManager.logsFlow.collectAsState()
+
+                Column(modifier = Modifier.weight(1f)) {
+                    // Summary Insight Card
+                    Surface(
+                        color = Color(0xFF1E1738),
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, Color(0xFFC084FC).copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("✨", fontSize = 16.sp)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("भावनात्मक समझ और आदतें (Empathy)", color = Color(0xFFC084FC), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(emotionalTrend.summaryInsightHindi, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+
+                            if (emotionalTrend.frequentPreferences.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text("सीखी गई पसंद:", color = Color(0xFF00E5FF), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                emotionalTrend.frequentPreferences.forEach { pref ->
+                                    Text("• $pref", color = Color(0xFFE2E8F0), fontSize = 10.sp)
+                                }
+                            }
+                        }
+                    }
+
+                    Text("हाल की भावनाएँ और बातचीत:", color = Color.Gray, fontSize = 11.sp, modifier = Modifier.padding(bottom = 6.dp))
+
+                    if (emotionalEntries.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("अभी कोई भावनात्मक रिकॉर्ड दर्ज नहीं हुआ है।", color = Color.Gray, fontSize = 13.sp)
+                        }
+                    } else {
+                        LazyColumn(modifier = Modifier.fillMaxSize()) {
+                            items(emotionalEntries) { entry ->
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color(0xFF161824),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(entry.emotion.emoji, fontSize = 18.sp)
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                                                Text(entry.emotion.labelHindi, color = Color(0xFF00E5FF), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                Text(entry.formattedDate, color = Color.Gray, fontSize = 10.sp)
+                                            }
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(entry.triggerSnippet, color = Color.White, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(10.dp))
 
             // Action Buttons: Clear All & Export
@@ -2701,6 +2916,316 @@ fun MayaMemoriesDialog(onDismiss: () -> Unit) {
                 ) {
                     Text("📁 एक्सपोर्ट करें", color = Color(0xFF00E5FF), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+fun YouTubeVideoStudioDialog(
+    state: com.example.creator.VideoCreationState,
+    onCreateVideo: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var topicInput by remember { mutableStateOf("") }
+
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = Color(0xFF12131C),
+        border = BorderStroke(1.dp, Color(0xFFFF007F).copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth(0.94f)
+            .fillMaxHeight(0.88f)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "🎬 AI YouTube Video Studio",
+                    color = Color.White,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("close_yt_studio_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Close Studio",
+                        tint = Color.White
+                    )
+                }
+            }
+
+            HorizontalDivider(color = Color.White.copy(alpha = 0.1f), modifier = Modifier.padding(vertical = 8.dp))
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Topic Prompt Input + Generate Button
+                OutlinedTextField(
+                    value = topicInput,
+                    onValueChange = { topicInput = it },
+                    label = { Text("कहानी या वीडियो का विषय लिखें", color = Color.Gray, fontSize = 12.sp) },
+                    placeholder = { Text("जैसे: एक गरीब लड़के की मेहनत और सफलता", color = Color.Gray, fontSize = 12.sp) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("yt_topic_input"),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedBorderColor = Color(0xFFFF007F),
+                        unfocusedBorderColor = Color.White.copy(alpha = 0.25f)
+                    )
+                )
+
+                Button(
+                    onClick = {
+                        val finalTopic = topicInput.trim().ifBlank { "एक प्रेरणादायक और रोचक हिंदी कहानी" }
+                        onCreateVideo(finalTopic)
+                    },
+                    enabled = state !is com.example.creator.VideoCreationState.GeneratingStory &&
+                            state !is com.example.creator.VideoCreationState.SynthesizingVoice &&
+                            state !is com.example.creator.VideoCreationState.RenderingVideo,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF007F)),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("generate_yt_video_button")
+                ) {
+                    Icon(imageVector = Icons.Default.Movie, contentDescription = "Create Video", tint = Color.White)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("AI कहानी व वीडियो बनाएं ✨", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+
+                when (state) {
+                    is com.example.creator.VideoCreationState.Idle -> {
+                        Surface(
+                            color = Color(0xFF1A1C2A),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "कोई भी विषय लिखें या बोलें — माया खुद AI से 4 दृश्यों की हिंदी कहानी लिखेगी, अपनी प्यारी आवाज़ में वॉयसओवर रिकॉर्ड करेगी और YouTube के लिए HD MP4 वीडियो तैयार कर देगी!",
+                                color = Color.White.copy(alpha = 0.8f),
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp,
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
+                    }
+
+                    is com.example.creator.VideoCreationState.GeneratingStory -> {
+                        StudioProgressCard(
+                            title = "1/3 • AI कहानी लिखी जा रही है...",
+                            subtitle = "विषय: ${state.topic}",
+                            progress = null
+                        )
+                    }
+
+                    is com.example.creator.VideoCreationState.SynthesizingVoice -> {
+                        StudioProgressCard(
+                            title = "2/3 • हिंदी वॉयसओवर तैयार हो रहा है (${state.progressPercent}%)",
+                            subtitle = state.currentScene,
+                            progress = state.progressPercent / 100f
+                        )
+                    }
+
+                    is com.example.creator.VideoCreationState.RenderingVideo -> {
+                        StudioProgressCard(
+                            title = "3/3 • HD MP4 वीडियो रेंडर हो रहा है (${state.progressPercent}%)",
+                            subtitle = state.currentScene,
+                            progress = state.progressPercent / 100f
+                        )
+                    }
+
+                    is com.example.creator.VideoCreationState.Error -> {
+                        Surface(
+                            color = Color(0xFF33141C),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, Color(0xFFFF5252)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "त्रुटि: ${state.message}",
+                                color = Color(0xFFFF8A80),
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
+                    }
+
+                    is com.example.creator.VideoCreationState.Ready -> {
+                        Surface(
+                            color = Color(0xFF14241E),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, Color(0xFF00E676).copy(alpha = 0.5f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(
+                                    text = "✅ वीडियो तैयार है! (${state.durationSeconds} सेकंड${if (state.hasAudioTrack) " • आवाज़ सहित" else ""})",
+                                    color = Color(0xFF00E676),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(state.project.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(state.project.description, color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp)
+                            }
+                        }
+
+                        // Built-in MP4 Video Preview Player
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color.Black,
+                            border = BorderStroke(1.dp, Color(0xFF00E5FF).copy(alpha = 0.4f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(260.dp)
+                        ) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    android.widget.VideoView(ctx).apply {
+                                        val mc = android.widget.MediaController(ctx)
+                                        mc.setAnchorView(this)
+                                        setMediaController(mc)
+                                        setVideoURI(Uri.fromFile(state.videoFile))
+                                        setOnPreparedListener { mp ->
+                                            mp.isLooping = false
+                                            start()
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+
+                        // Share / Upload to YouTube + Open Gallery Buttons
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    val shareTarget = state.shareUri ?: Uri.fromFile(state.videoFile)
+                                    com.example.creator.YouTubeVideoCreator.shareVideoToYouTube(
+                                        context = context,
+                                        uri = shareTarget,
+                                        title = state.project.title,
+                                        description = state.project.description
+                                    )
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF0033)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1.3f)
+                                    .height(48.dp)
+                                    .testTag("youtube_upload_button")
+                            ) {
+                                Text("YouTube पर अपलोड करें ▶", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    try {
+                                        val viewUri = state.shareUri ?: androidx.core.content.FileProvider.getUriForFile(
+                                            context,
+                                            "${context.packageName}.fileprovider",
+                                            state.videoFile
+                                        )
+                                        val openIntent = Intent(Intent.ACTION_VIEW).apply {
+                                            setDataAndType(viewUri, "video/mp4")
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        context.startActivity(openIntent)
+                                    } catch (e: Exception) {
+                                        Toast.makeText(context, "वीडियो Movies/MayaYouTube में सेव है", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, Color(0xFF00E5FF)),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                            ) {
+                                Text("प्लेयर में खोलें", color = Color(0xFF00E5FF), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                        }
+
+                        // Generated Scenes Script List
+                        Text("📝 कहानी के दृश्य:", color = Color(0xFF00E5FF), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        state.project.scenes.forEach { scene ->
+                            Surface(
+                                color = Color(0xFF1A1C2A),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Text(scene.sceneTitle, color = Color(0xFFFFD600), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(scene.narration, color = Color.White, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudioProgressCard(
+    title: String,
+    subtitle: String,
+    progress: Float?
+) {
+    Surface(
+        color = Color(0xFF1A1C2A),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, Color(0xFF00E5FF).copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(title, color = Color(0xFF00E5FF), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            Text(subtitle, color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
+            if (progress != null) {
+                LinearProgressIndicator(
+                    progress = { progress.coerceIn(0f, 1f) },
+                    color = Color(0xFFFF007F),
+                    trackColor = Color.White.copy(alpha = 0.12f),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                LinearProgressIndicator(
+                    color = Color(0xFFFF007F),
+                    trackColor = Color.White.copy(alpha = 0.12f),
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         }
     }

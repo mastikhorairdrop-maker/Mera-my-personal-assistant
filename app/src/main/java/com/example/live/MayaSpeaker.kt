@@ -1,8 +1,10 @@
 package com.example.live
 
 import android.content.Context
+import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -10,7 +12,17 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import android.util.Log
+import java.io.File
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * MayaSpeaker delivers a sweet, natural, affectionate Indian female voice.
@@ -33,12 +45,17 @@ object MayaSpeaker {
 
     private var appContext: Context? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val speakerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val activeSpeechSeq = AtomicLong(0L)
+    private var activeSpeechJob: Job? = null
     private var onSpeechDoneCallback: (() -> Unit)? = null
     private var watchdogRunnable: Runnable? = null
+    private val synthesisWaiters = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
 
     fun init(context: Context, onReady: (() -> Unit)? = null) {
         val app = context.applicationContext
         appContext = app
+        NaturalVoiceEngine.prewarmCommonGreetings(app)
 
         if (isInitialized && tts != null) {
             onReady?.invoke()
@@ -56,17 +73,20 @@ object MayaSpeaker {
 
             val listener = TextToSpeech.OnInitListener { status ->
                 if (status == TextToSpeech.SUCCESS) {
-                    val hindiLocale = Locale("hi", "IN")
+                    val hindiLocale = Locale.forLanguageTag("hi-IN")
                     val result = tts?.setLanguage(hindiLocale)
                     if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
-                        Log.w(TAG, "Hindi not available, falling back to default locale")
-                        tts?.setLanguage(Locale.getDefault())
+                        Log.w(TAG, "Hindi not available, falling back to Indian English or default locale")
+                        val enInRes = tts?.setLanguage(Locale.forLanguageTag("en-IN"))
+                        if (enInRes == TextToSpeech.LANG_MISSING_DATA || enInRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+                            tts?.setLanguage(Locale.getDefault())
+                        }
                     }
 
                     // Configure audio attributes for crystal-clear voice assistant speech
                     try {
                         val audioAttributes = AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                             .build()
                         tts?.setAudioAttributes(audioAttributes)
@@ -75,10 +95,10 @@ object MayaSpeaker {
                     }
 
                     // Select the best natural female voice from available voices
-                    selectBestFemaleVoice()
+                    selectBestFemaleVoice(app)
 
                     // Apply voice persona, pitch & speed
-                    appContext?.let { applyVoiceSettings(it) }
+                    applyVoiceSettings(app)
 
                     tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(utteranceId: String?) {
@@ -87,12 +107,33 @@ object MayaSpeaker {
 
                         override fun onDone(utteranceId: String?) {
                             Log.d(TAG, "Maya speaking completed: $utteranceId")
-                            mainHandler.post { triggerSpeechDone() }
+                            utteranceId?.let { id ->
+                                synthesisWaiters.remove(id)?.complete(true)
+                            }
+                            if (utteranceId == null || !utteranceId.startsWith("maya_synth_")) {
+                                mainHandler.post { triggerSpeechDone() }
+                            }
                         }
 
+                        @Deprecated("Deprecated in Java")
                         override fun onError(utteranceId: String?) {
                             Log.e(TAG, "Maya speaking error: $utteranceId")
-                            mainHandler.post { triggerSpeechDone() }
+                            utteranceId?.let { id ->
+                                synthesisWaiters.remove(id)?.complete(false)
+                            }
+                            if (utteranceId == null || !utteranceId.startsWith("maya_synth_")) {
+                                mainHandler.post { triggerSpeechDone() }
+                            }
+                        }
+
+                        override fun onError(utteranceId: String?, errorCode: Int) {
+                            Log.e(TAG, "Maya speaking error: $utteranceId code=$errorCode")
+                            utteranceId?.let { id ->
+                                synthesisWaiters.remove(id)?.complete(false)
+                            }
+                            if (utteranceId == null || !utteranceId.startsWith("maya_synth_")) {
+                                mainHandler.post { triggerSpeechDone() }
+                            }
                         }
                     })
 
@@ -124,34 +165,116 @@ object MayaSpeaker {
         cb?.invoke()
     }
 
-    private fun selectBestFemaleVoice() {
+    private fun isLikelyMaleVoice(voiceName: String): Boolean {
+        val n = voiceName.lowercase()
+        return n.contains("male") && !n.contains("female") ||
+                n.contains("-man") || n.contains("boy") ||
+                n.contains("-hib-") || n.contains("-hic-") || n.contains("-hif-") ||
+                n.contains("-ene-") || n.contains("-end-m") ||
+                n.contains("m0") || n.contains("-b-") || n.contains("-c-")
+    }
+
+    fun isGoogleTtsInstalled(context: Context): Boolean {
+        return try {
+            context.packageManager.getPackageInfo("com.google.android.tts", 0)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun isHighQualityHindiFemaleTtsInstalled(): Boolean {
+        val voices = try { tts?.voices } catch (_: Exception) { null } ?: return false
+        return voices.any { voice ->
+            val notMissing = voice.features == null || !voice.features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
+            notMissing &&
+                voice.locale.language == "hi" &&
+                !isLikelyMaleVoice(voice.name) &&
+                !voice.isNetworkConnectionRequired &&
+                voice.quality >= Voice.QUALITY_HIGH
+        }
+    }
+
+    fun launchInstallNaturalTtsVoices(context: Context): Boolean {
+        val intents = listOf(
+            Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA).apply {
+                setPackage("com.google.android.tts")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent("com.android.settings.TTS_SETTINGS").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.google.android.tts")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        )
+        for (intent in intents) {
+            try {
+                context.startActivity(intent)
+                return true
+            } catch (_: Exception) {}
+        }
+        return false
+    }
+
+    fun getAvailableFemaleVoices(): List<Pair<String, String>> {
+        val voices = try { tts?.voices } catch (_: Exception) { null } ?: return emptyList()
+        val installed = voices.filter { voice ->
+            (voice.features == null || !voice.features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)) &&
+                !isLikelyMaleVoice(voice.name) &&
+                (voice.locale.language == "hi" || voice.locale.country.equals("IN", ignoreCase = true) || voice.name.contains("female", ignoreCase = true))
+        }.sortedWith(compareByDescending<Voice> { it.locale.language == "hi" }.thenByDescending { it.quality })
+
+        return installed.map { voice ->
+            val langTag = if (voice.locale.language == "hi") "Hindi" else "Indian English"
+            val qualityTag = when {
+                voice.quality >= Voice.QUALITY_VERY_HIGH -> "HD Neural"
+                voice.quality >= Voice.QUALITY_HIGH -> "High Quality"
+                else -> "Standard"
+            }
+            val typeTag = if (voice.isNetworkConnectionRequired) "Cloud" else "Offline"
+            voice.name to "$langTag • $qualityTag ($typeTag)"
+        }
+    }
+
+    fun selectBestFemaleVoice(context: Context? = appContext) {
         try {
             val voices = tts?.voices ?: return
-            var bestVoice: Voice? = null
-
-            // Filter out voices that are explicitly not installed
             val installedVoices = voices.filter { voice ->
                 voice.features == null || !voice.features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
             }
 
-            // High-priority Google Neural/WaveNet Indian Hindi female voices
+            // Respect explicit system voice choice if user selected one in VoicePreferencesViewModel
+            val customSystemVoice = context?.let { com.example.settings.UserSettingsManager.getSelectedSystemVoice(it) } ?: "AUTO_FEMALE"
+            if (customSystemVoice != "AUTO_FEMALE" && customSystemVoice.isNotBlank()) {
+                val explicitMatch = installedVoices.find { it.name == customSystemVoice }
+                if (explicitMatch != null) {
+                    tts?.voice = explicitMatch
+                    Log.i(TAG, "Bound user-selected female TTS voice: ${explicitMatch.name}")
+                    return
+                }
+            }
+
+            var bestVoice: Voice? = null
+
+            // Verified Google Neural/WaveNet Indian Hindi FEMALE voices (never hib/hic male voices)
             val preferredVoiceNames = listOf(
-                "hi-in-x-hie-network", // Top Google Hindi Neural Female 1
-                "hi-in-x-hie-local",
-                "hi-in-x-hid-network", // Google Hindi Female 2
-                "hi-in-x-hid-local",
-                "hi-in-x-cfn-network", // Google Hindi Female 3
-                "hi-in-x-cfn-local",
-                "hi-in-x-hia-network", // Google Hindi Female 4
-                "hi-in-x-hia-local",
-                "hi-in-x-hib-local",
-                // Indian English / Hinglish female voices as high quality alternatives
+                "hi-in-x-hia-network", // Google Hindi Female A (Warm Neural)
+                "hi-in-x-hid-network", // Google Hindi Female D (Sweet Natural)
+                "hi-in-x-hie-network", // Google Hindi Female E
+                "hi-in-x-cfn-network", // Google Hindi Female Neural
+                "hi-in-x-hia-local",   // Google Hindi Female A Offline
+                "hi-in-x-hid-local",   // Google Hindi Female D Offline
+                "hi-in-x-hie-local",   // Google Hindi Female E Offline
+                "hi-in-x-cfn-local",   // Google Hindi Female Offline
+                // Indian English female neural fallback
                 "en-in-x-enc-network",
-                "en-in-x-enc-local",
                 "en-in-x-end-network",
-                "en-in-x-end-local",
-                "en-in-x-ene-network",
-                "en-in-x-cce-network"
+                "en-in-x-enc-local",
+                "en-in-x-end-local"
             )
 
             for (pref in preferredVoiceNames) {
@@ -163,35 +286,21 @@ object MayaSpeaker {
             }
 
             if (bestVoice == null) {
-                // Find installed female voice with Indian locale, strictly rejecting male voices
-                bestVoice = installedVoices.find { voice ->
-                    val isIndian = voice.locale.language == "hi" || voice.locale.country.equals("IN", ignoreCase = true)
-                    val isMale = voice.name.contains("male", ignoreCase = true) ||
-                            voice.name.contains("man", ignoreCase = true) ||
-                            voice.name.contains("boy", ignoreCase = true)
-                    val isFemale = voice.name.contains("female", ignoreCase = true) ||
-                            voice.name.contains("woman", ignoreCase = true) ||
-                            voice.name.contains("girl", ignoreCase = true) ||
-                            voice.name.contains("-f0", ignoreCase = true) ||
-                            voice.name.contains("hie", ignoreCase = true) ||
-                            voice.name.contains("hid", ignoreCase = true) ||
-                            voice.name.contains("cfn", ignoreCase = true) ||
-                            voice.name.contains("hia", ignoreCase = true) ||
-                            voice.name.contains("enc", ignoreCase = true) ||
-                            voice.name.contains("end", ignoreCase = true)
-                    isIndian && !isMale && isFemale
-                }
-            }
-
-            if (bestVoice == null) {
-                // Fallback: any non-male voice in Hindi
-                bestVoice = installedVoices.find { voice ->
-                    val isHindi = voice.locale.language == "hi"
-                    val isMale = voice.name.contains("male", ignoreCase = true) ||
-                            voice.name.contains("man", ignoreCase = true) ||
-                            voice.name.contains("boy", ignoreCase = true)
-                    isHindi && !isMale
-                }
+                bestVoice = installedVoices
+                    .filter { voice ->
+                        val isIndian = voice.locale.language == "hi" || voice.locale.country.equals("IN", ignoreCase = true)
+                        isIndian && !isLikelyMaleVoice(voice.name)
+                    }
+                    .maxByOrNull { voice ->
+                        var score = voice.quality
+                        if (voice.locale.language == "hi") score += 1000
+                        val n = voice.name.lowercase()
+                        if (n.contains("female") || n.contains("woman") || n.contains("hia") || n.contains("hid") || n.contains("hie") || n.contains("cfn")) {
+                            score += 500
+                        }
+                        if (!voice.isNetworkConnectionRequired) score += 100
+                        score
+                    }
             }
 
             if (bestVoice != null) {
@@ -204,56 +313,41 @@ object MayaSpeaker {
     }
 
     /**
-     * Applies voice pitch, speech rate, and persona dynamically based on UserSettingsManager
-     * and current emotional mood (MayaMood).
-     * Modulates pitch and rate to express authentic emotions:
-     * - Emotional / Sympathetic: softer, warmer, gentle comforting pace
-     * - Joyful / Playful: brighter, cheerful, lively tempo
-     * - Romantic / Loving: tender, sweet, intimate resonance
+     * Applies user-customized pitch & speaking rate from UserSettingsManager / VoicePreferencesViewModel
+     * combined with gentle feminine persona and emotional MayaMood nuance without robotic distortion.
      */
     fun applyVoiceSettings(context: Context, mood: com.example.emotion.MayaMood? = null) {
         val voiceName = com.example.settings.UserSettingsManager.getVoicePersona(context).ifBlank {
             com.example.settings.UserSettingsManager.getVoiceName(context)
         }
-        val userSpeed = com.example.settings.UserSettingsManager.getSpeechSpeed(context).coerceIn(0.8f, 1.3f)
+        val userPitch = com.example.settings.UserSettingsManager.getVoicePitch(context).coerceIn(0.80f, 1.40f)
+        val userSpeed = com.example.settings.UserSettingsManager.getSpeechSpeed(context).coerceIn(0.60f, 1.50f)
         val currentMood = mood ?: com.example.emotion.MayaMoodManager.getCurrentMood()
 
-        // Sweet feminine pitch tuning:
-        val basePitch = when (voiceName.lowercase().trim()) {
-            "aoede" -> 1.07f // मीठी और रोमांटिक (Default Sweet Girlfriend)
-            "pari" -> 1.08f // परियों जैसी कोमल और प्यारी
-            "zoya" -> 1.06f // गर्मजोशी और प्यार भरी
-            "kavya" -> 1.07f // स्पष्ट और मधुर
-            "kore" -> 1.09f // चुलबुली और नटखट
-            "leda" -> 1.05f // शांत और सौम्य
-            "zephyr" -> 1.03f // गंभीर और समझदार
-            "laomedeia" -> 1.05f // सॉफ्ट और स्लो
-            "despina" -> 1.08f // तेज और स्मार्ट
-            "erinome" -> 1.07f // दोस्ताना और खुशमिजाज
-            "callirrhoe" -> 1.08f // मॉडर्न और एनर्जेटिक
-            "gacrux" -> 1.00f // गहरी और मजबूत
-            "pulcherrima" -> 1.06f // सुरमयी और मखमली
-            "sulafat" -> 1.04f // धीमी और सुकूनभरी
-            "vindemiatrix" -> 1.07f // कॉन्फिडेंट और बोल्ड
-            else -> 1.07f
+        // Gentle persona nuance centered around 0 (never over-shifts pitch into robotic territory)
+        val personaPitchOffset = when (voiceName.lowercase().trim()) {
+            "pari", "kore" -> 0.02f
+            "aoede", "zoya", "kavya", "despina", "erinome", "callirrhoe" -> 0.01f
+            "zephyr", "gacrux", "sulafat", "leda" -> -0.01f
+            else -> 0.0f
         }
 
-        // Natural cadence tempo
-        val baseRate = when (voiceName.lowercase().trim()) {
-            "laomedeia", "sulafat" -> (userSpeed * 0.94f) // Softer, slower tempo
-            "despina", "callirrhoe", "kore" -> (userSpeed * 1.02f) // Lively, energetic tempo
-            "gacrux" -> (userSpeed * 0.95f)
-            else -> (userSpeed * 0.98f)
+        val personaRateFactor = when (voiceName.lowercase().trim()) {
+            "laomedeia", "sulafat" -> 0.96f
+            "despina", "callirrhoe", "kore" -> 1.03f
+            else -> 1.0f
         }
 
-        // Modulate with mood multiplier for living human-like feelings
-        val finalPitch = (basePitch * (currentMood.pitchMultiplier / 1.06f)).coerceIn(1.02f, 1.12f)
-        val finalRate = (baseRate * (currentMood.rateMultiplier / 0.98f)).coerceIn(0.88f, 1.15f)
+        val moodPitchOffset = (currentMood.pitchMultiplier - 1.06f) * 0.4f
+        val moodRateFactor = currentMood.rateMultiplier
+
+        val finalPitch = (userPitch + personaPitchOffset + moodPitchOffset).coerceIn(0.82f, 1.35f)
+        val finalRate = (userSpeed * personaRateFactor * moodRateFactor).coerceIn(0.65f, 1.45f)
 
         try {
             tts?.setPitch(finalPitch)
             tts?.setSpeechRate(finalRate)
-            Log.d(TAG, "Applied voice settings: persona=$voiceName, mood=${currentMood.name}, pitch=$finalPitch, rate=$finalRate")
+            Log.d(TAG, "Applied female TTS settings: persona=$voiceName, mood=${currentMood.name}, pitch=$finalPitch, rate=$finalRate")
         } catch (_: Exception) {}
     }
 
@@ -343,14 +437,40 @@ object MayaSpeaker {
             "(?i)\\bwebsite\\b" to "वेबसाइट",
             "(?i)\\bgame\\b" to "गेम",
             "(?i)\\bboss\\b" to "बॉस",
-            "(?i)\\bhunter\\b" to "हंटर"
+            "(?i)\\bhunter\\b" to "हंटर",
+            "(?i)\\bchrome\\b" to "क्रोम",
+            "(?i)\\bplay\\s*store\\b" to "प्ले स्टोर",
+            "(?i)\\bai\\s*studio\\b" to "एआई स्टूडियो",
+            "(?i)\\bdownload\\b" to "डाउनलोड",
+            "(?i)\\binstall\\b" to "इंस्टॉल",
+            "(?i)\\bstory\\b" to "कहानी",
+            "(?i)\\bchannel\\b" to "चैनल",
+            "(?i)\\bcreate\\b" to "क्रिएट",
+            "(?i)\\bbuild\\b" to "बिल्ड"
         )
 
         for ((pattern, replacement) in phoneticMap) {
             text = text.replace(Regex(pattern), replacement)
         }
 
-        return text.replace(Regex("\\s+"), " ").trim()
+        // Gentle breathing pauses for warm, human-like Hindi cadence
+        text = text
+            .replace("!", ", ")
+            .replace("...", ", ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+        return text
+    }
+
+    fun cleanTextForNaturalVoice(raw: String): String {
+        return raw
+            .replace(Regex("\\s+दिल\\b"), "")
+            .replace(Regex("[*_~`#>]"), "")
+            .replace(Regex("\\[(.*?)\\]\\(.*?\\)"), "$1")
+            .replace(Regex("[\\p{So}\\p{Cn}\\p{Cs}\\p{Sk}]"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
     }
 
     fun speak(
@@ -360,16 +480,15 @@ object MayaSpeaker {
         mood: com.example.emotion.MayaMood? = null,
         onDone: (() -> Unit)? = null
     ) {
+        val app = context.applicationContext
+        appContext = app
         if (mood != null) {
             com.example.emotion.MayaMoodManager.setMood(mood)
         }
         if (!isInitialized || tts == null) {
-            init(context) {
-                speak(context, text, flush, mood, onDone)
-            }
-        } else {
-            speak(text, flush, mood, onDone)
+            init(app)
         }
+        speak(text, flush, mood, onDone)
     }
 
     fun speak(
@@ -381,7 +500,66 @@ object MayaSpeaker {
         if (mood != null) {
             com.example.emotion.MayaMoodManager.setMood(mood)
         }
-        val clean = cleanTextForSpeech(text)
+        val activeMood = mood ?: com.example.emotion.MayaMoodManager.getCurrentMood()
+        val naturalClean = cleanTextForNaturalVoice(text)
+        val localClean = cleanTextForSpeech(text)
+
+        if (naturalClean.isBlank() && localClean.isBlank()) {
+            onDone?.invoke()
+            return
+        }
+
+        val ctx = appContext
+        val seqId = activeSpeechSeq.incrementAndGet()
+
+        if (flush) {
+            activeSpeechJob?.cancel()
+            NaturalVoiceEngine.stop()
+            try {
+                watchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+                watchdogRunnable = null
+                tts?.stop()
+                onSpeechDoneCallback = null
+            } catch (_: Exception) {}
+        }
+
+        val useNeural = ctx != null &&
+            com.example.settings.UserSettingsManager.getNaturalNeuralTtsEnabled(ctx) &&
+            NaturalVoiceEngine.isNeuralApiConfigured(ctx)
+
+        if (useNeural && ctx != null) {
+            val fetchTimeout = if (naturalClean.length > 90) 6000L else 3800L
+            activeSpeechJob = speakerScope.launch {
+                val playedNeural = NaturalVoiceEngine.speakIfAvailable(
+                    context = ctx,
+                    spokenText = naturalClean,
+                    mood = activeMood,
+                    flush = flush,
+                    timeoutMs = fetchTimeout
+                )
+                if (activeSpeechSeq.get() != seqId) return@launch
+                if (playedNeural) {
+                    mainHandler.post { onDone?.invoke() }
+                } else {
+                    mainHandler.post {
+                        if (activeSpeechSeq.get() == seqId) {
+                            speakWithLocalTts(localClean, flush, mood, onDone)
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        speakWithLocalTts(localClean, flush, mood, onDone)
+    }
+
+    private fun speakWithLocalTts(
+        clean: String,
+        flush: Boolean,
+        mood: com.example.emotion.MayaMood?,
+        onDone: (() -> Unit)?
+    ) {
         if (clean.isBlank()) {
             onDone?.invoke()
             return
@@ -399,12 +577,15 @@ object MayaSpeaker {
             return
         }
 
-        appContext?.let { applyVoiceSettings(it, mood) }
+        appContext?.let {
+            selectBestFemaleVoice(it)
+            applyVoiceSettings(it, mood)
+        }
 
         onSpeechDoneCallback = onDone
 
         // Safety watchdog: guarantees callback fires even if engine fails to report onDone
-        val timeoutMs = (clean.length * 90L + 2200L).coerceIn(2200L, 6500L)
+        val timeoutMs = (clean.length * 95L + 2400L).coerceIn(2400L, 12000L)
         watchdogRunnable?.let { mainHandler.removeCallbacks(it) }
         val watchdog = Runnable {
             Log.w(TAG, "Watchdog timeout reached for speech: '$clean'. Forcing onDone callback.")
@@ -416,9 +597,11 @@ object MayaSpeaker {
         try {
             val queueMode = if (flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
             val utteranceId = "maya_speech_${System.currentTimeMillis()}"
+            val volume = appContext?.let { com.example.settings.UserSettingsManager.getVoiceVolume(it) } ?: 1.0f
             val params = Bundle().apply {
                 putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
                 putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
+                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume.coerceIn(0.1f, 1.0f))
             }
             activeTts.speak(clean, queueMode, params, utteranceId)
         } catch (e: Exception) {
@@ -427,8 +610,65 @@ object MayaSpeaker {
         }
     }
 
+    /**
+     * Synthesizes female Hindi narration text to a local WAV file for AI YouTube video creation.
+     * Uses Neural Gemini TTS first for warm storytelling, with automatic Android TTS fallback.
+     */
+    suspend fun synthesizeToWavFile(context: Context, text: String, outFile: File): Boolean {
+        val naturalClean = cleanTextForNaturalVoice(text)
+        if (naturalClean.isNotBlank()) {
+            val neuralOk = NaturalVoiceEngine.synthesizeToWavFile(
+                context = context,
+                text = naturalClean,
+                outFile = outFile,
+                mood = com.example.emotion.MayaMood.EMOTIONAL
+            )
+            if (neuralOk && outFile.exists() && outFile.length() > 44L) {
+                return true
+            }
+        }
+
+        val clean = cleanTextForSpeech(text)
+        if (clean.isBlank()) return false
+
+        if (!isInitialized || tts == null) {
+            val ready = CompletableDeferred<Boolean>()
+            init(context) { ready.complete(true) }
+            withTimeoutOrNull(4000L) { ready.await() }
+        }
+
+        val activeTts = tts ?: return false
+        selectBestFemaleVoice(context)
+        applyVoiceSettings(context, com.example.emotion.MayaMood.EMOTIONAL)
+
+        val utteranceId = "maya_synth_${System.currentTimeMillis()}_${outFile.name}"
+        val waiter = CompletableDeferred<Boolean>()
+        synthesisWaiters[utteranceId] = waiter
+
+        val res = try {
+            val params = Bundle().apply {
+                putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
+            }
+            activeTts.synthesizeToFile(clean, params, outFile, utteranceId)
+        } catch (e: Exception) {
+            Log.e(TAG, "synthesizeToFile exception: ${e.message}")
+            synthesisWaiters.remove(utteranceId)
+            return false
+        }
+
+        if (res != TextToSpeech.SUCCESS) {
+            synthesisWaiters.remove(utteranceId)
+            return false
+        }
+
+        return withTimeoutOrNull(20000L) { waiter.await() } ?: false
+    }
+
     fun stop() {
         try {
+            activeSpeechSeq.incrementAndGet()
+            activeSpeechJob?.cancel()
+            NaturalVoiceEngine.stop()
             watchdogRunnable?.let { mainHandler.removeCallbacks(it) }
             watchdogRunnable = null
             tts?.stop()

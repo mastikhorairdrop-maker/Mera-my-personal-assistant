@@ -11,6 +11,7 @@ import android.os.Build
 import android.provider.ContactsContract
 import com.example.accessibility.MayaAccessibilityService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -204,6 +205,25 @@ class ToolExecutionEngine(private val context: Context) {
                     val success = openDefaultAssistantSettings()
                     if (success) "Default assistant settings opened." else "Failed to open settings."
                 }
+                "buildAppInAiStudio", "openAiStudio" -> {
+                    val appPrompt = args["prompt"]?.jsonPrimitive?.content
+                        ?: args["appIdea"]?.jsonPrimitive?.content
+                        ?: ""
+                    openAiStudioToBuildApp(appPrompt)
+                }
+                "downloadAppFromPlayStore", "installApp" -> {
+                    val appName = args["appName"]?.jsonPrimitive?.content ?: return@withContext "Error: Missing appName"
+                    downloadAppFromPlayStore(appName)
+                }
+                "createYouTubeStoryVideo", "createYouTubeVideo" -> {
+                    val topic = args["topic"]?.jsonPrimitive?.content ?: "एक प्रेरणादायक हिंदी कहानी"
+                    createYouTubeStoryVideo(topic)
+                }
+                "runAutonomousTask", "executeMultiStepTask" -> {
+                    val goal = args["goal"]?.jsonPrimitive?.content ?: return@withContext "Error: Missing task goal"
+                    com.example.agent.MayaTaskAgent.startTask(context, goal)
+                    "Started autonomous multi-step execution for: '$goal'"
+                }
                 else -> "Error: Tool $name not found."
             }
         } catch (e: Exception) {
@@ -213,6 +233,7 @@ class ToolExecutionEngine(private val context: Context) {
 
     private fun openAppGeneric(appName: String): String {
         val lowerName = appName.lowercase().trim()
+        val pm = context.packageManager
 
         if (lowerName == "camera" || lowerName == "kamera" || lowerName == "कैमरा") {
             val intent = Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).apply {
@@ -221,42 +242,124 @@ class ToolExecutionEngine(private val context: Context) {
             try {
                 context.startActivity(intent)
                 return "Camera opened"
-            } catch (e: Exception) {}
+            } catch (_: Exception) {}
         }
 
-        if (lowerName == "youtube" || lowerName == "yt") {
+        if (lowerName == "youtube" || lowerName == "yt" || lowerName == "यूट्यूब") {
             return playOrSearchYouTube("", autoClick = false)
         }
 
-        if (lowerName == "instagram" || lowerName == "insta") {
-            val pm = context.packageManager
-            val intent = pm.getLaunchIntentForPackage("com.instagram.android")
-            if (intent != null) {
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (lowerName == "ai studio" || lowerName == "google ai studio" || lowerName == "aistudio" || lowerName == "एआई स्टूडियो") {
+            return openAiStudioToBuildApp("")
+        }
+
+        if (lowerName == "settings" || lowerName == "सेटिंग्स" || lowerName == "सेटिंग") {
+            return try {
+                val intent = Intent(android.provider.Settings.ACTION_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
                 context.startActivity(intent)
-                return "Instagram opened."
+                "Settings opened."
+            } catch (e: Exception) {
+                "Could not open settings: ${e.message}"
             }
         }
 
-        if (lowerName == "whatsapp") {
-            val pm = context.packageManager
-            val intent = pm.getLaunchIntentForPackage("com.whatsapp")
-            if (intent != null) {
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(intent)
-                return "WhatsApp opened."
+        val knownPackages = mapOf(
+            "google chrome" to "com.android.chrome",
+            "chrome" to "com.android.chrome",
+            "क्रोम" to "com.android.chrome",
+            "गूगल क्रोम" to "com.android.chrome",
+            "play store" to "com.android.vending",
+            "google play" to "com.android.vending",
+            "google play store" to "com.android.vending",
+            "playstore" to "com.android.vending",
+            "प्ले स्टोर" to "com.android.vending",
+            "instagram" to "com.instagram.android",
+            "insta" to "com.instagram.android",
+            "इंस्टाग्राम" to "com.instagram.android",
+            "whatsapp" to "com.whatsapp",
+            "व्हाट्सएप" to "com.whatsapp",
+            "google gemini" to "com.google.android.apps.bard",
+            "gemini" to "com.google.android.apps.bard",
+            "जेमिनी" to "com.google.android.apps.bard",
+            "chatgpt" to "com.openai.chatgpt",
+            "चैटजीपीटी" to "com.openai.chatgpt",
+            "gmail" to "com.google.android.gm",
+            "जीमेल" to "com.google.android.gm",
+            "maps" to "com.google.android.apps.maps",
+            "google maps" to "com.google.android.apps.maps",
+            "मैप्स" to "com.google.android.apps.maps",
+            "photos" to "com.google.android.apps.photos",
+            "google photos" to "com.google.android.apps.photos",
+            "facebook" to "com.facebook.katana",
+            "fb" to "com.facebook.katana",
+            "फेसबुक" to "com.facebook.katana",
+            "telegram" to "org.telegram.messenger",
+            "टेलीग्राम" to "org.telegram.messenger",
+            "spotify" to "com.spotify.music",
+            "clock" to "com.google.android.deskclock",
+            "calculator" to "com.google.android.calculator",
+            "flipkart" to "com.flipkart.android",
+            "फ्लिपकार्ट" to "com.flipkart.android",
+            "amazon" to "in.amazon.mShop.android.shopping",
+            "अमेज़न" to "in.amazon.mShop.android.shopping",
+            "मेज़ोन" to "in.amazon.mShop.android.shopping",
+            "meesho" to "com.meesho.supply",
+            "मीशो" to "com.meesho.supply",
+            "myntra" to "com.myntra.android",
+            "मिंत्रा" to "com.myntra.android",
+            "swiggy" to "in.swiggy.android",
+            "स्विगी" to "in.swiggy.android",
+            "zomato" to "com.application.zomato",
+            "ज़ोमैटो" to "com.application.zomato",
+            "जोमैटो" to "com.application.zomato",
+            "blinkit" to "com.grofers.customerapp",
+            "ब्लिंकिट" to "com.grofers.customerapp",
+            "zepto" to "com.zeptoconsumerapp",
+            "जेप्टो" to "com.zeptoconsumerapp",
+            "uber" to "com.ubercab",
+            "उबर" to "com.ubercab",
+            "ola" to "com.olacabs.customer",
+            "ओला" to "com.olacabs.customer",
+            "paytm" to "net.one97.paytm",
+            "पेटीएम" to "net.one97.paytm",
+            "phonepe" to "com.phonepe.app",
+            "फोनपे" to "com.phonepe.app",
+            "google pay" to "com.google.android.apps.nbu.paisa.user",
+            "gpay" to "com.google.android.apps.nbu.paisa.user",
+            "jiomart" to "com.jpl.jiomart",
+            "ajio" to "com.ril.ajio",
+            "nykaa" to "com.fsn.nds"
+        )
+
+        val directPkg = knownPackages[lowerName]
+        if (directPkg != null) {
+            val directIntent = pm.getLaunchIntentForPackage(directPkg)
+            if (directIntent != null) {
+                directIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(directIntent)
+                return "$appName opened."
+            } else if (directPkg == "com.android.chrome") {
+                try {
+                    val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com")).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(webIntent)
+                    return "Browser opened."
+                } catch (_: Exception) {}
             }
         }
 
-        val pm = context.packageManager
         val packages = pm.getInstalledApplications(0)
-
         var targetPackage: String? = null
         for (app in packages) {
             val name = pm.getApplicationLabel(app).toString().lowercase()
-            if (name.contains(lowerName)) {
-                targetPackage = app.packageName
-                break
+            if (name == lowerName || name.contains(lowerName)) {
+                if (pm.getLaunchIntentForPackage(app.packageName) != null) {
+                    targetPackage = app.packageName
+                    break
+                }
             }
         }
 
@@ -271,6 +374,121 @@ class ToolExecutionEngine(private val context: Context) {
             return "App '$appName' launched successfully."
         }
         return "Could not launch app '$appName'"
+    }
+
+    fun openAiStudioToBuildApp(appPrompt: String): String {
+        val finalPrompt = appPrompt.trim().ifBlank {
+            "Build a modern, colorful Android productivity & habit tracker app with smooth animations"
+        }
+        return try {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("AIStudioPrompt", finalPrompt))
+
+            if (appPrompt.isNotBlank()) {
+                MayaAccessibilityService.startAiStudioPromptPaster(finalPrompt)
+            }
+
+            val aiStudioUri = Uri.parse("https://aistudio.google.com/apps")
+            val chromeIntent = Intent(Intent.ACTION_VIEW, aiStudioUri).apply {
+                setPackage("com.android.chrome")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                context.startActivity(chromeIntent)
+            } catch (_: Exception) {
+                val browserIntent = Intent(Intent.ACTION_VIEW, aiStudioUri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(browserIntent)
+            }
+            "Opened Google AI Studio in Chrome with app prompt copied: '$finalPrompt'"
+        } catch (e: Exception) {
+            "Failed to open Google AI Studio: ${e.message}"
+        }
+    }
+
+    fun downloadAppFromPlayStore(appName: String): String {
+        val cleanName = appName.trim()
+        if (cleanName.isBlank()) {
+            return openAppGeneric("Play Store")
+        }
+
+        val knownAppIds = mapOf(
+            "whatsapp" to "com.whatsapp",
+            "व्हाट्सएप" to "com.whatsapp",
+            "instagram" to "com.instagram.android",
+            "इंस्टाग्राम" to "com.instagram.android",
+            "facebook" to "com.facebook.katana",
+            "फेसबुक" to "com.facebook.katana",
+            "telegram" to "org.telegram.messenger",
+            "टेलीग्राम" to "org.telegram.messenger",
+            "snapchat" to "com.snapchat.android",
+            "स्नैपचैट" to "com.snapchat.android",
+            "spotify" to "com.spotify.music",
+            "youtube" to "com.google.android.youtube",
+            "यूट्यूब" to "com.google.android.youtube",
+            "chrome" to "com.android.chrome",
+            "google chrome" to "com.android.chrome",
+            "chatgpt" to "com.openai.chatgpt",
+            "gemini" to "com.google.android.apps.bard",
+            "paytm" to "net.one97.paytm",
+            "phonepe" to "com.phonepe.app",
+            "google pay" to "com.google.android.apps.nbu.paisa.user",
+            "gpay" to "com.google.android.apps.nbu.paisa.user",
+            "flipkart" to "com.flipkart.android",
+            "amazon" to "in.amazon.mShop.android.shopping",
+            "truecaller" to "com.truecaller",
+            "ludo king" to "com.ludo.king",
+            "free fire" to "com.dts.freefiremax",
+            "bgmi" to "com.pubg.imobile",
+            "canva" to "com.canva.editor",
+            "yt studio" to "com.google.android.apps.youtube.creator",
+            "youtube studio" to "com.google.android.apps.youtube.creator"
+        )
+
+        val matchedPkg = knownAppIds[cleanName.lowercase()]
+        val marketUri = if (matchedPkg != null) {
+            Uri.parse("market://details?id=$matchedPkg")
+        } else {
+            Uri.parse("market://search?q=${Uri.encode(cleanName)}&c=apps")
+        }
+
+        return try {
+            MayaAccessibilityService.startPlayStoreInstallWatcher()
+            val storeIntent = Intent(Intent.ACTION_VIEW, marketUri).apply {
+                setPackage("com.android.vending")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(storeIntent)
+            "Opened Play Store to download '$cleanName'."
+        } catch (_: Exception) {
+            try {
+                val webUri = if (matchedPkg != null) {
+                    Uri.parse("https://play.google.com/store/apps/details?id=$matchedPkg")
+                } else {
+                    Uri.parse("https://play.google.com/store/search?q=${Uri.encode(cleanName)}&c=apps")
+                }
+                context.startActivity(Intent(Intent.ACTION_VIEW, webUri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                })
+                "Opened Play Store web page for '$cleanName'."
+            } catch (ex: Exception) {
+                "Could not open Play Store: ${ex.message}"
+            }
+        }
+    }
+
+    fun createYouTubeStoryVideo(topic: String): String {
+        val cleanTopic = topic.trim().ifBlank { "एक प्रेरणादायक हिंदी कहानी" }
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            val result = com.example.creator.YouTubeVideoCreator.createStoryVideo(context, cleanTopic)
+            if (result is com.example.creator.VideoCreationState.Ready) {
+                com.example.live.MayaSpeaker.speak(
+                    "बॉस, आपके यूट्यूब चैनल के लिए '${result.project.title}' कहानी और वीडियो बनकर तैयार है! अब आप इसे प्रीव्यू या अपलोड कर सकते हैं।"
+                )
+            }
+        }
+        return "YouTube Story Video Studio started for '$cleanTopic'."
     }
 
     private fun callContact(nameOrNumber: String, useDialer: Boolean = false, simSlot: Int? = null): String {
@@ -800,11 +1018,15 @@ class ToolExecutionEngine(private val context: Context) {
             val clip = ClipData.newPlainText("Instagram Message", finalMsg)
             clipboard.setPrimaryClip(clip)
 
-            MayaAccessibilityService.targetInstagramUser = cleanUser
-            MayaAccessibilityService.targetInstagramMessage = finalMsg
-            MayaAccessibilityService.shouldAutoClickInstagram = true
+            if (cleanUser.isNotBlank() && !cleanUser.equals("direct", ignoreCase = true)) {
+                MayaAccessibilityService.startInstagramSendWatcher(cleanUser, finalMsg)
+            } else {
+                MayaAccessibilityService.targetInstagramUser = cleanUser
+                MayaAccessibilityService.targetInstagramMessage = finalMsg
+                MayaAccessibilityService.shouldAutoClickInstagram = false
+            }
 
-            // Try opening Instagram Direct if specific user requested
+            // Try opening Instagram Direct
             val pm = context.packageManager
             val directUri = Uri.parse("instagram://direct_v2")
             val directIntent = Intent(Intent.ACTION_VIEW, directUri).apply {
@@ -814,15 +1036,14 @@ class ToolExecutionEngine(private val context: Context) {
 
             if (directIntent.resolveActivity(pm) != null) {
                 context.startActivity(directIntent)
-                return "Opened Instagram Direct. Message '$finalMsg' copied to clipboard."
+                return "Opened Instagram Direct to message $cleanUser: '$finalMsg'."
             }
 
-            // Normal Instagram app launch with safe flags (NEVER CLEAR_TOP)
             val launchIntent = pm.getLaunchIntentForPackage("com.instagram.android")
             if (launchIntent != null) {
                 launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 context.startActivity(launchIntent)
-                return "Opened Instagram app. Message '$finalMsg' copied to clipboard."
+                return "Opened Instagram app to message $cleanUser: '$finalMsg'."
             } else {
                 val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://instagram.com/direct/inbox/")).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -835,8 +1056,27 @@ class ToolExecutionEngine(private val context: Context) {
         }
     }
 
+    fun cleanYouTubeQuery(rawQuery: String): String {
+        var q = rawQuery.trim()
+        if (q.isBlank()) return ""
+
+        q = q.replace(Regex("(?i)^(ok|okay|hey|hello|hi)?\\s*(maya|माया|zoya|जोया|joya|माय|माई)[,\\s]*"), " ")
+        q = q.replace(Regex("(?i)(mere phone me|मेरे फोन में|mere phone par|मेरे फोन पर|youtube par|youtube pe|youtube me|on youtube|in youtube|यूट्यूब पर|यूट्यूब पे|यूट्यूब में|यूट्यूब से|youtube|यूट्यूब)"), " ")
+        q = q.replace(Regex("(?i)(search karke play karo|search karke play kar do|search karke chalao|search karke bajao|search karo aur play karo|search karke|search karo|सर्च करके प्ले करो|सर्च करके|सर्च करो|play karo|play kar do|प्ले करो|chalao|chala do|चलाओ|चला दो|bajao|baja do|बजाओ|बजा दो|lagao|laga do|लगाओ|लगा दो|dikhao|दिखाओ|sunao|सुनाओ|kholo|खोलो|watch|play|search|dekhna hai|देखना है|sunna hai|सुनना है)"), " ")
+        q = q.replace(Regex("(?i)\\b(inka|इनका|unki|उनका|please|pls|zara|जरा|ek|एक|karo|करो|kar do|कर दो)\\b"), " ")
+        q = q.replace(Regex("\\s+"), " ").trim()
+
+        // Strip trailing/leading stray postpositions left after platform removal
+        q = q.replace(Regex("^(पर|पे|में|से|par|pe|me|on)\\s+"), "")
+            .replace(Regex("\\s+(पर|पे|में|से|par|pe|me|करो|दो)$"), "")
+            .trim()
+
+        return q
+    }
+
     private fun playOrSearchYouTube(query: String, autoClick: Boolean = true): String {
-        val trimmedQuery = query.trim()
+        val cleaned = cleanYouTubeQuery(query)
+        val trimmedQuery = if (query.isBlank()) "" else cleaned.ifBlank { query.trim() }
 
         val url = if (trimmedQuery.isNotEmpty()) {
             "https://www.youtube.com/results?search_query=${Uri.encode(trimmedQuery)}"
@@ -852,6 +1092,7 @@ class ToolExecutionEngine(private val context: Context) {
 
         if (autoClick && trimmedQuery.isNotEmpty()) {
             MayaAccessibilityService.shouldAutoClickYouTube = true
+            MayaAccessibilityService.scheduleYouTubeAutoPlayRetry(0)
         }
 
         try {

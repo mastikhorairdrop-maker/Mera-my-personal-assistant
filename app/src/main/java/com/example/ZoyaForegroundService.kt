@@ -56,6 +56,10 @@ class ZoyaForegroundService : Service() {
     // WakeLock to prevent the CPU from entering deep sleep and stopping background listening
     private var wakeLock: PowerManager.WakeLock? = null
     private var systemAnnouncementsReceiver: com.example.receivers.SystemAnnouncementsReceiver? = null
+    private var autoSleepJob: Job? = null
+    private var keepaliveJob: Job? = null
+    private var lastNotifiedTitle: String? = null
+    private var lastNotifiedText: String? = null
 
     private var isRecording = false
 
@@ -68,11 +72,14 @@ class ZoyaForegroundService : Service() {
 
     companion object {
         const val NOTIFICATION_ID = 1001
-        const val CHANNEL_ID = "MAYA_FOREGROUND_CHANNEL"
+        const val LEGACY_CHANNEL_ID = "MAYA_FOREGROUND_CHANNEL"
+        const val CHANNEL_ID = "MAYA_QUIET_FOREGROUND_CHANNEL"
+        const val STANDARD_CHANNEL_ID = "MAYA_STANDARD_FOREGROUND_CHANNEL"
 
         const val ACTION_STOP = "com.example.ACTION_STOP"
         const val ACTION_SLEEP = "com.example.ACTION_SLEEP"
         const val ACTION_WAKE = "com.example.ACTION_WAKE"
+        const val ACTION_RELOAD_WAKE_WORD = "com.example.ACTION_RELOAD_WAKE_WORD"
 
         var currentState: ZoyaState = ZoyaState.IDLE
         var onStateChange: ((ZoyaState) -> Unit)? = null
@@ -90,7 +97,11 @@ class ZoyaForegroundService : Service() {
 
         fun reloadWakeWordEngine() {
             try {
-                activeService?.wakeWordManager?.restartListening()
+                activeService?.let { service ->
+                    service.createNotificationChannel()
+                    service.wakeWordManager?.restartListening()
+                    service.refreshNotificationForMode(force = true)
+                }
             } catch (_: Exception) {}
         }
 
@@ -113,6 +124,12 @@ class ZoyaForegroundService : Service() {
                 onStateChange = { state ->
                     currentState = state
                     onStateChange?.invoke(state)
+                    FloatingMayaOverlayManager.updateState(state)
+                    if (state == ZoyaState.IDLE) {
+                        scheduleAutoSleepAfterInactivity()
+                    } else {
+                        autoSleepJob?.cancel()
+                    }
                 },
                 onMessageLog = { user, maya ->
                     liveSessionManager.addMessage(user)
@@ -142,10 +159,17 @@ class ZoyaForegroundService : Service() {
 
             liveSessionManager = LiveSessionManager(this, toolEngine, onAudioOut, onInterruptOut)
 
-            createNotificationChannel()
-            val initialNotification = buildNotification("Maya is listening for 'Ok Maya'...")
+            val standbyMode = com.example.settings.UserSettingsManager.getAssistantStandbyWakeMode(this)
+            isSleeping = standbyMode
+            _serviceStatus.value = if (standbyMode) ServiceStatus.SLEEPING else ServiceStatus.ACTIVE
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            createNotificationChannel()
+            val initialText = if (standbyMode) "Standby mode • Say 'Ok Maya' anytime" else "Wake-word standby active"
+            val initialNotification = buildNotification(initialText)
+
+            val hasRecordPermission = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && hasRecordPermission) {
                 try {
                     startForeground(NOTIFICATION_ID, initialNotification, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
                 } catch (e: Exception) {
@@ -171,9 +195,13 @@ class ZoyaForegroundService : Service() {
 
             // Initialize EdgeLightOverlayManager with user preferences
             EdgeLightOverlayManager.init(applicationContext)
-            if (EdgeLightOverlayManager.isOverlayPermitted(applicationContext)) {
+            if (!isSleeping && EdgeLightOverlayManager.isOverlayPermitted(applicationContext)) {
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
                     EdgeLightOverlayManager.updateState(ZoyaState.IDLE, applicationContext)
+                }
+            } else {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    EdgeLightOverlayManager.hide()
                 }
             }
 
@@ -189,16 +217,6 @@ class ZoyaForegroundService : Service() {
                     FloatingMayaOverlayManager.updateState(state)
 
                     if (!isSleeping) {
-                        // Update persistent notification with current state
-                        val stateText = when (state) {
-                            ZoyaState.SPEAKING -> "बोल रही हूँ ❤️..."
-                            ZoyaState.LISTENING -> "आपकी बात सुन रही हूँ..."
-                            ZoyaState.THINKING -> "कमांड पूरा कर रही हूँ..."
-                            ZoyaState.IDLE -> "Maya is listening for 'Ok Maya'..."
-                        }
-                        updateNotification(stateText)
-
-                        // Edge lighting overlay along display borders (hidden if OFF to save battery)
                         if (EdgeLightOverlayManager.getMode() != EdgeLightOverlayManager.EdgeLightMode.OFF &&
                             EdgeLightOverlayManager.isOverlayPermitted(applicationContext)
                         ) {
@@ -212,11 +230,16 @@ class ZoyaForegroundService : Service() {
                         }
                     }
 
-                    // Coordinate wake word manager: only pause when Maya is speaking or active with command
                     if (state == ZoyaState.SPEAKING) {
+                        autoSleepJob?.cancel()
                         wakeWordManager?.pauseListening()
-                    } else if (state == ZoyaState.IDLE && !isSleeping) {
-                        wakeWordManager?.resumeListening()
+                    } else if (state == ZoyaState.IDLE) {
+                        if (!isSleeping && !isRecording) {
+                            wakeWordManager?.resumeListening()
+                            scheduleAutoSleepAfterInactivity()
+                        }
+                    } else {
+                        autoSleepJob?.cancel()
                     }
                 }
             }
@@ -229,11 +252,14 @@ class ZoyaForegroundService : Service() {
 
             initAudioTrack()
 
-            // Setup Wake Word Manager for "Ok Maya" (Zero latency on-device STT & instant fast intents)
+            // Setup Wake Word Manager for "Ok Maya" (Quietly listens in Standby without waking until called!)
             initWakeWordManager()
+            startWakeWordKeepaliveLoop()
 
-            // Connect initial session
-            liveSessionManager.startSession()
+            // Only open live WebSocket immediately when NOT in Google-Assistant Standby mode
+            if (!standbyMode) {
+                liveSessionManager.startSession()
+            }
         } catch (e: Exception) {
             Log.e("MayaService", "Error in onCreate", e)
         }
@@ -266,64 +292,86 @@ class ZoyaForegroundService : Service() {
         }
     }
 
-    private fun initWakeWordManager() {
-        val prefs = getSharedPreferences("ZoyaPrefs", Context.MODE_PRIVATE)
-        val wakeWordEnabled = prefs.getBoolean("handsfree_wake_word", true)
-
-        if (wakeWordEnabled) {
-            wakeWordManager = MayaWakeWordManager(this) { heardPhrase ->
-                Log.i("MayaService", "Wake word recognized: '$heardPhrase'. Waking up Maya!")
-                triggerHapticFeedback()
-
-                val wasSleeping = isSleeping
-                val cleanCommand = heardPhrase
-                    .replace(Regex("(?i)^(ok|okay|hey|hello|hi|ओए|सुनो)?\\s*(maya|माया|zoya|जोया|joya)\\s*"), "")
-                    .trim()
-
-                if (wasSleeping) {
-                    wakeUp()
+    private fun startWakeWordKeepaliveLoop() {
+        keepaliveJob?.cancel()
+        keepaliveJob = scope.launch {
+            while (isActive) {
+                kotlinx.coroutines.delay(20_000L)
+                try {
+                    if (wakeLock?.isHeld != true) {
+                        acquireWakeLock()
+                    }
+                    if (!isRecording &&
+                        currentState != ZoyaState.SPEAKING &&
+                        com.example.settings.UserSettingsManager.getWakeWordEnabled(this@ZoyaForegroundService)
+                    ) {
+                        wakeWordManager?.ensureAlive()
+                    }
+                } catch (e: Exception) {
+                    Log.w("MayaService", "Keepalive check warning: ${e.message}")
                 }
+            }
+        }
+    }
 
-                if (cleanCommand.isNotEmpty()) {
-                    handleUserCommand(cleanCommand)
-                } else {
-                    // Instant sweet response locally without server lag!
-                    val userName = com.example.settings.UserSettingsManager.getUserName(this)
-                    val sweetReply = "हाँ $userName, बोलो!"
-                    liveSessionManager.addMessage("You: Ok Maya")
-                    liveSessionManager.addMessage("Maya: $sweetReply")
-                    currentState = ZoyaState.SPEAKING
-                    onStateChange?.invoke(ZoyaState.SPEAKING)
-                    FloatingMayaOverlayManager.updateState(ZoyaState.SPEAKING)
-                    com.example.live.MayaSpeaker.speak(sweetReply, flush = true) {
-                        currentState = ZoyaState.LISTENING
-                        onStateChange?.invoke(ZoyaState.LISTENING)
-                        FloatingMayaOverlayManager.updateState(ZoyaState.LISTENING)
-                        // Trigger single-pass command recognition for the user's command
-                        wakeWordManager?.startCommandRecognition { userCommand ->
-                            handleUserCommand(userCommand)
-                        }
+    private fun initWakeWordManager() {
+        wakeWordManager = MayaWakeWordManager(this) { heardPhrase ->
+            Log.i("MayaService", "Wake word recognized: '$heardPhrase'. Waking up Maya!")
+            autoSleepJob?.cancel()
+            triggerHapticFeedback()
+
+            val cleanCommand = heardPhrase
+                .replace(Regex("(?i)^(ok|okay|hey|hello|hi|ओए|सुनो|ओके|हे)?\\s*(maya|माया|zoya|जोया|joya|माय|माई|मैया)[,\\s]*"), "")
+                .trim()
+
+            if (isSleeping) {
+                wakeUp(speakGreeting = false, connectSocket = false)
+            }
+
+            if (cleanCommand.isNotEmpty() && !cleanCommand.equals(heardPhrase, ignoreCase = true)) {
+                handleUserCommand(cleanCommand)
+            } else if (heardPhrase.contains("google", ignoreCase = true) || heardPhrase.contains("गूगल")) {
+                handleUserCommand(heardPhrase)
+            } else {
+                // Instant sweet response locally without server lag!
+                val userName = com.example.settings.UserSettingsManager.getUserName(this)
+                val sweetReply = "हाँ $userName, बोलो!"
+                liveSessionManager.addMessage("You: Ok Maya")
+                liveSessionManager.addMessage("Maya: $sweetReply")
+                currentState = ZoyaState.SPEAKING
+                onStateChange?.invoke(ZoyaState.SPEAKING)
+                FloatingMayaOverlayManager.updateState(ZoyaState.SPEAKING)
+                com.example.live.MayaSpeaker.speak(sweetReply, flush = true) {
+                    currentState = ZoyaState.LISTENING
+                    onStateChange?.invoke(ZoyaState.LISTENING)
+                    FloatingMayaOverlayManager.updateState(ZoyaState.LISTENING)
+                    wakeWordManager?.startCommandRecognition { userCommand ->
+                        handleUserCommand(userCommand)
                     }
                 }
             }
+        }
+
+        if (com.example.settings.UserSettingsManager.getWakeWordEnabled(this)) {
             wakeWordManager?.startListening()
         }
     }
 
     fun handleUserCommand(command: String) {
+        autoSleepJob?.cancel()
         if (command.isBlank()) {
             currentState = ZoyaState.IDLE
             onStateChange?.invoke(ZoyaState.IDLE)
             wakeWordManager?.resumeListening()
+            scheduleAutoSleepAfterInactivity()
             return
         }
 
         val clean = command
-            .replace(Regex("(?i)^(ok|okay|hey|hello|hi|ओए|सुनो)?\\s*(maya|माया|zoya|जोया|joya)\\s*"), "")
+            .replace(Regex("(?i)^(ok|okay|hey|hello|hi|ओए|सुनो|ओके|हे)?\\s*(maya|माया|zoya|जोया|joya|माय|माई|मैया)[,\\s]*"), "")
             .trim()
         val textToProcess = if (clean.isNotEmpty()) clean else command
 
-        liveSessionManager.addMessage("You: $textToProcess")
         currentState = ZoyaState.THINKING
         onStateChange?.invoke(ZoyaState.THINKING)
 
@@ -334,29 +382,21 @@ class ZoyaForegroundService : Service() {
             return
         }
 
-        // Safety Watchdog: Guarantees Maya NEVER gets stuck in THINKING state!
-        scope.launch {
-            kotlinx.coroutines.delay(3500)
-            if (currentState == ZoyaState.THINKING) {
-                Log.w("MayaService", "Watchdog: Command '$textToProcess' timed out in THINKING. Recovering gracefully!")
-                val fallbackReply = "हाँ बाबू, मैं सुन रही हूँ! बताइए क्या हुक्म है?"
-                currentState = ZoyaState.SPEAKING
-                onStateChange?.invoke(ZoyaState.SPEAKING)
-                MayaSpeaker.speak(fallbackReply, flush = true) {
-                    currentState = ZoyaState.IDLE
-                    onStateChange?.invoke(ZoyaState.IDLE)
-                    if (!isSleeping) {
-                        wakeWordManager?.resumeListening()
-                    }
-                }
+        // Forward to Gemini Live Session (handles auto-connect, chat logging, and response watchdog)
+        liveSessionManager.sendTextMessage(textToProcess)
+    }
+
+    private fun scheduleAutoSleepAfterInactivity(delayMs: Long = 8000L) {
+        if (!com.example.settings.UserSettingsManager.getAssistantStandbyWakeMode(this)) return
+        if (isSleeping) return
+        autoSleepJob?.cancel()
+        autoSleepJob = scope.launch {
+            kotlinx.coroutines.delay(delayMs)
+            if (currentState == ZoyaState.IDLE && !isSleeping) {
+                Log.i("MayaService", "Returning to quiet Google Assistant standby sleep after inactivity.")
+                putToSleep(silent = true)
             }
         }
-
-        // Forward to Gemini Live Session
-        if (currentState == ZoyaState.IDLE) {
-            liveSessionManager.startSession()
-        }
-        liveSessionManager.sendTextMessage(textToProcess)
     }
 
     private fun triggerHapticFeedback() {
@@ -516,6 +556,14 @@ class ZoyaForegroundService : Service() {
                 wakeUp()
                 return START_STICKY
             }
+            ACTION_RELOAD_WAKE_WORD -> {
+                wakeWordManager?.restartListening()
+                refreshNotificationForMode()
+                return START_STICKY
+            }
+        }
+        if (!isRecording && currentState != ZoyaState.SPEAKING) {
+            wakeWordManager?.ensureAlive()
         }
         return START_STICKY
     }
@@ -523,73 +571,99 @@ class ZoyaForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     fun sendTextMessage(text: String) {
+        autoSleepJob?.cancel()
+        if (isSleeping) {
+            wakeUp(speakGreeting = false, connectSocket = false)
+        }
         val handled = fastIntentEngine.processFastIntent(text)
         if (handled) {
             Log.i("MayaService", "Command '$text' executed INSTANTLY locally via sendTextMessage!")
             return
         }
-        if (isSleeping) {
-            wakeUp()
-        }
         liveSessionManager.sendTextMessage(text)
     }
 
     fun reconnectSession() {
+        autoSleepJob?.cancel()
         if (isSleeping) {
-            wakeUp()
+            wakeUp(speakGreeting = true, connectSocket = true)
         } else {
             liveSessionManager.startSession()
         }
     }
 
-    fun putToSleep() {
+    fun putToSleep(silent: Boolean = false) {
+        autoSleepJob?.cancel()
         if (isSleeping) return
         isSleeping = true
         _serviceStatus.value = ServiceStatus.SLEEPING
         try {
             // Disconnect heavy audio socket to save data & battery
             liveSessionManager.stopSession()
-            // Stop mic loop to save battery
+            // Stop continuous Gemini mic loop
             isRecording = false
             try { audioRecord?.stop() } catch (_: Exception) {}
-            // Stop and hide edge lights immediately to protect screen & battery
+            // Hide edge lights & set HUD idle
+            currentState = ZoyaState.IDLE
+            onStateChange?.invoke(ZoyaState.IDLE)
+            FloatingMayaOverlayManager.updateState(ZoyaState.IDLE)
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 EdgeLightOverlayManager.hide()
             }
-            // Pause microphone listener so the green dot disappears and battery is 100% saved
-            wakeWordManager?.pauseListening()
-            triggerHapticFeedback()
-            updateNotification("😴 Maya सो रही है (स्लीप मोड) | ऐप में टैप करके या 'जगाएं' बटन दबाएं")
-            Log.i("MayaService", "Maya is now asleep. Mic released, green dot off, battery saved.")
+
+            // In Google Assistant Standby mode, keep low-power wake detector ready for "Ok Maya"
+            val handsfree = com.example.settings.UserSettingsManager.getWakeWordEnabled(this)
+            val standby = com.example.settings.UserSettingsManager.getAssistantStandbyWakeMode(this)
+            if (handsfree && standby) {
+                wakeWordManager?.resumeListening()
+            } else {
+                wakeWordManager?.pauseListening()
+            }
+
+            if (!silent) {
+                triggerHapticFeedback()
+            }
+            refreshNotificationForMode()
+            Log.i("MayaService", "Maya entered standby sleep mode.")
         } catch (e: Exception) {
             Log.e("MayaService", "Error putting Maya to sleep", e)
         }
     }
 
-    fun wakeUp() {
+    fun wakeUp(speakGreeting: Boolean = true, connectSocket: Boolean = false) {
+        autoSleepJob?.cancel()
         if (!isSleeping && _serviceStatus.value == ServiceStatus.ACTIVE) return
         isSleeping = false
         _serviceStatus.value = ServiceStatus.ACTIVE
         try {
             triggerHapticFeedback()
-            // Restart mic loop and live session
             initAudioTrack()
-            startMicrophoneLoop()
-            wakeWordManager?.resumeListening()
-            liveSessionManager.startSession()
+            if (connectSocket) {
+                // Prevent mic conflict between Porcupine and LiveSession AudioRecord
+                wakeWordManager?.pauseListening()
+                startMicrophoneLoop()
+                liveSessionManager.startSession(silentReconnect = !speakGreeting)
+            } else {
+                wakeWordManager?.resumeListening()
+            }
             FloatingMayaOverlayManager.updateState(ZoyaState.LISTENING)
-            updateNotification("Maya is listening for 'Ok Maya'...")
-            val userName = com.example.settings.UserSettingsManager.getUserName(this)
-            com.example.live.MayaSpeaker.speak("माया जाग गई $userName!")
-            Log.i("MayaService", "Maya has AWOKEN from sleep mode!")
+            refreshNotificationForMode()
+            if (speakGreeting) {
+                val userName = com.example.settings.UserSettingsManager.getUserName(this)
+                com.example.live.MayaSpeaker.speak("हाँ $userName, बोलो!") {
+                    scheduleAutoSleepAfterInactivity()
+                }
+            }
+            Log.i("MayaService", "Maya has AWOKEN from standby!")
         } catch (e: Exception) {
             Log.e("MayaService", "Error waking up Maya", e)
         }
     }
 
     fun triggerVoiceCommand() {
+        autoSleepJob?.cancel()
         if (isSleeping) {
-            wakeUp()
+            wakeUp(speakGreeting = false, connectSocket = false)
         }
         wakeWordManager?.releaseMic()
         currentState = ZoyaState.LISTENING
@@ -668,6 +742,8 @@ class ZoyaForegroundService : Service() {
 
         releaseWakeLock()
 
+        keepaliveJob?.cancel()
+        autoSleepJob?.cancel()
         try { wakeWordManager?.destroy() } catch (_: Exception) {}
         try { audioRecord?.stop() } catch (_: Exception) {}
         try { audioRecord?.release() } catch (_: Exception) {}
@@ -683,19 +759,47 @@ class ZoyaForegroundService : Service() {
         job.cancel()
     }
 
+    private fun activeChannelId(): String {
+        val quietEnabled = com.example.settings.UserSettingsManager.getQuietServiceNotification(this)
+        return if (quietEnabled) CHANNEL_ID else STANDARD_CHANNEL_ID
+    }
+
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val serviceChannel = NotificationChannel(
-                CHANNEL_ID,
-                "Maya Assistant Foreground Service",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "Keeps Maya voice assistant running in the background and listening for 'Ok Maya'"
-                setShowBadge(false)
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-            }
             val manager = getSystemService(NotificationManager::class.java)
-            manager?.createNotificationChannel(serviceChannel)
+            try {
+                // Remove legacy noisy channel if present from older builds
+                manager?.deleteNotificationChannel(LEGACY_CHANNEL_ID)
+            } catch (_: Exception) {}
+
+            val quietChannel = NotificationChannel(
+                CHANNEL_ID,
+                "Maya Background Service (Silent)",
+                NotificationManager.IMPORTANCE_MIN
+            ).apply {
+                description = "Silent background channel keeping Porcupine wake-word detection ready"
+                setShowBadge(false)
+                setSound(null, null)
+                enableVibration(false)
+                enableLights(false)
+                lockscreenVisibility = Notification.VISIBILITY_SECRET
+            }
+            manager?.createNotificationChannel(quietChannel)
+
+            if (!com.example.settings.UserSettingsManager.getQuietServiceNotification(this)) {
+                val standardChannel = NotificationChannel(
+                    STANDARD_CHANNEL_ID,
+                    "Maya Background Service",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Background status for Maya wake-word service"
+                    setShowBadge(false)
+                    setSound(null, null)
+                    enableVibration(false)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                }
+                manager?.createNotificationChannel(standardChannel)
+            }
         }
     }
 
@@ -743,19 +847,28 @@ class ZoyaForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val title = if (isSleeping) "Maya (स्लीप मोड 😴 - बैटरी सेवर)" else "Maya AI Assistant ❤️"
+        val quietEnabled = com.example.settings.UserSettingsManager.getQuietServiceNotification(this)
+        val title = if (isSleeping) "Maya Standby" else "Maya Wake Service"
+        lastNotifiedTitle = title
+        lastNotifiedText = statusText
 
-        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, activeChannelId())
             .setContentTitle(title)
             .setContentText(statusText)
             .setSmallIcon(R.mipmap.ic_launcher_round)
             .setContentIntent(pendingIntent)
             .setOngoing(true)
+            .setSilent(true)
             .setOnlyAlertOnce(true)
+            .setLocalOnly(true)
+            .setShowWhen(false)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setVisibility(if (quietEnabled) NotificationCompat.VISIBILITY_SECRET else NotificationCompat.VISIBILITY_PUBLIC)
+            .setForegroundServiceBehavior(
+                if (quietEnabled) NotificationCompat.FOREGROUND_SERVICE_DEFERRED
+                else NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE
+            )
+            .setPriority(if (quietEnabled) NotificationCompat.PRIORITY_MIN else NotificationCompat.PRIORITY_LOW)
 
         if (isSleeping) {
             builder.addAction(android.R.drawable.ic_lock_power_off, "⚡ जगाएं", wakePendingIntent)
@@ -768,7 +881,20 @@ class ZoyaForegroundService : Service() {
         return builder.build()
     }
 
-    private fun updateNotification(statusText: String) {
+    private fun refreshNotificationForMode(force: Boolean = false) {
+        val text = if (isSleeping) {
+            "Standby mode • Say 'Ok Maya' anytime"
+        } else {
+            "Wake-word standby active"
+        }
+        updateNotification(text, force = force)
+    }
+
+    private fun updateNotification(statusText: String, force: Boolean = false) {
+        val title = if (isSleeping) "Maya Standby" else "Maya Wake Service"
+        if (!force && title == lastNotifiedTitle && statusText == lastNotifiedText) {
+            return
+        }
         val notification = buildNotification(statusText)
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(NOTIFICATION_ID, notification)

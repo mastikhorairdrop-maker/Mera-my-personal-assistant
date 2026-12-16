@@ -43,6 +43,61 @@ class FastIntentEngine(
         if (query.isBlank()) return false
 
         Log.d("FastIntent", "Processing command: '$rawText'")
+        com.example.memory.EmotionalPatternManager.recordUserUtterance(rawText)
+
+        // 0A. Active Autonomous Agent Confirmation / Stop Controls
+        if (com.example.agent.MayaTaskAgent.isAwaitingConfirmation()) {
+            val confirmYes = query.contains("confirm") || query.contains("कन्फर्म") || query.contains("proceed") ||
+                query.contains("haan") || query.contains("हाँ") || query.contains("kar do") || query.contains("कर दो") ||
+                query.contains("place order") || query.contains("ऑर्डर कर")
+            val confirmNo = query.contains("cancel") || query.contains("कैंसिल") || query.contains("nahi") ||
+                query.contains("नहीं") || query.contains("stop") || query.contains("रोक") || query.contains("mat")
+            if (confirmYes && !confirmNo) {
+                com.example.agent.MayaTaskAgent.confirmPendingAction(true)
+                respondInstant(userText = rawText, reply = "जी बाबू, फाइनल स्टेप पूरा कर रही हूँ!")
+                return true
+            } else if (confirmNo) {
+                com.example.agent.MayaTaskAgent.confirmPendingAction(false)
+                respondInstant(userText = rawText, reply = "ठीक है बाबू, मैंने फाइनल ऑर्डर रोक दिया है।")
+                return true
+            }
+        }
+        if (com.example.agent.MayaTaskAgent.isRunning() &&
+            (query.contains("stop task") || query.contains("cancel task") || query.contains("टास्क रोको") ||
+                query.contains("टास्क बंद") || query.contains("agent band") || query.contains("एजेंट रोको"))
+        ) {
+            com.example.agent.MayaTaskAgent.stopTask("आपके कहने पर टास्क रोक दिया गया।")
+            respondInstant(userText = rawText, reply = "ठीक है बाबू, मैंने चलता हुआ टास्क रोक दिया है!")
+            return true
+        }
+
+        // 0B. Early E-Commerce & Multi-Step Order Router (e.g., Flipkart, Amazon, Meesho, Swiggy, Zomato, Uber)
+        val hasShoppingOrOrderDomain = query.contains("flipkart") || query.contains("फ्लिपकार्ट") ||
+            query.contains("amazon") || query.contains("अमेज़न") ||
+            query.contains("meesho") || query.contains("मीशो") ||
+            query.contains("myntra") || query.contains("मिंत्रा") ||
+            query.contains("zomato") || query.contains("ज़ोमैटो") || query.contains("जोमैटो") ||
+            query.contains("swiggy") || query.contains("स्विगी") ||
+            query.contains("blinkit") || query.contains("ब्लिंकिट") ||
+            query.contains("zepto") || query.contains("जेप्टो") ||
+            query.contains("uber") || query.contains("उबर") ||
+            query.contains("ola") || query.contains("ओला")
+        val hasMultiStepShoppingVerb = query.contains("order") || query.contains("ऑर्डर") ||
+            query.contains("buy") || query.contains("खरीद") || query.contains("मंगवा") ||
+            query.contains("mangwa") || query.contains("cart") || query.contains("कार्ट") ||
+            query.contains("search") || query.contains("सर्च") || query.contains("filter") ||
+            query.contains("फिल्टर") || query.contains("size") || query.contains("नंबर") ||
+            query.contains("book") || query.contains("बुक") || query.contains("जूता") || query.contains("shoes")
+        val isPlayStoreDownloadOnly = query.contains("play store") || query.contains("playstore") || query.contains("प्ले स्टोर")
+
+        if (!isPlayStoreDownloadOnly && hasShoppingOrOrderDomain && hasMultiStepShoppingVerb) {
+            com.example.agent.MayaTaskAgent.startTask(context, rawText)
+            respondInstant(
+                userText = rawText,
+                reply = "हाँ बॉस! मैंने आपका बड़ा टास्क समझ लिया है। अब मैं स्क्रीन पर एक-एक स्टेप खुद से पूरा करके दिखाती हूँ!"
+            )
+            return true
+        }
 
         // 0. Name Saving ("Mera naam X hai")
         val isNameStatement = query.contains("mera naam") || query.contains("my name is") || query.contains("मेरा नाम")
@@ -130,6 +185,78 @@ class FastIntentEngine(
             }
             val reply = "घबराओ मत जान, SOS एक्टिवेट कर रही हूँ! 5 सेकंड में आपकी लाइव लोकेशन भेजी जा रही है... रोकना हो तो कैंसिल बोल दो।"
             respondInstant(userText = rawText, reply = reply)
+            return true
+        }
+
+        // 3B. AI YouTube Story & Video Creator (Runs BEFORE YouTube search and Game/Image generators)
+        val isYouTubeCreatorQuery = (query.contains("youtube") || query.contains("यूट्यूब") ||
+                query.contains("channel") || query.contains("चैनल") || query.contains("story")) &&
+                (query.contains("create") || query.contains("क्रिएट") || query.contains("बना") ||
+                 query.contains("bana") || query.contains("तैयार") || query.contains("taiyar") ||
+                 query.contains("कहानी और वीडियो") || query.contains("story video"))
+        if (isYouTubeCreatorQuery) {
+            val extractedTopic = rawText
+                .replace(Regex("(?i)^(ok|okay|hey|hello)?\\s*(maya|माया|zoya|जोया|माय|माई)[,\\s]*"), "")
+                .replace(Regex("(?i)(mere|मेरे|aapke|आपके|youtube|यूट्यूब|channel|चैनल|ke liye|के लिए|ek|एक|story|कहानी|aur|और|video|वीडियो|create|क्रिएट|banakar|बनाकर|taiyar|तैयार|kar do|कर दो|karo|करो|banao|बनाओ|bana do|बना दो|par|पर|pe|पे)"), " ")
+                .trim()
+                .replace(Regex("\\s+"), " ")
+            val topic = if (extractedTopic.length >= 3) extractedTopic else "एक प्रेरणादायक और रोचक हिंदी कहानी"
+
+            scope.launch(Dispatchers.IO) {
+                toolEngine.execute("createYouTubeStoryVideo", buildJsonObject { put("topic", topic) })
+            }
+            val reply = "हाँ बॉस! आपके YouTube चैनल के लिए मैं AI से कहानी लिख रही हूँ, आवाज़ रिकॉर्ड कर रही हूँ और पूरा वीडियो तैयार कर रही हूँ। बस कुछ सेकंड में वीडियो बनकर तैयार हो जाएगा!"
+            respondInstant(userText = rawText, reply = reply)
+            return true
+        }
+
+        // 3C. Google AI Studio App Builder ("AI Studio से एक ऐप बिल्ड करो" / "AI Studio खोलो")
+        if (query.contains("ai studio") || query.contains("एआई स्टूडियो") || query.contains("aistudio")) {
+            val extractedPrompt = rawText
+                .replace(Regex("(?i)^(ok|okay|hey|hello)?\\s*(maya|माया|zoya|जोया|माय|माई)[,\\s]*"), "")
+                .replace(Regex("(?i)(google ai studio|ai studio|aistudio|एआई स्टूडियो|se|से|par|पर|me|में|kholo|खोलो|open|aur|और|ek|एक|app|ऐप|build|बिल्ड|banao|बनाओ|bana do|बना दो|karo|करो|kar do|कर दो)"), " ")
+                .trim()
+                .replace(Regex("\\s+"), " ")
+            val isBuildRequest = query.contains("build") || query.contains("बिल्ड") || query.contains("बना") || query.contains("bana") || query.contains("app") || query.contains("ऐप")
+            val promptToUse = if (extractedPrompt.length >= 3) extractedPrompt else if (isBuildRequest) "Build a smart, modern Android utility app" else ""
+
+            scope.launch(Dispatchers.IO) {
+                toolEngine.openAiStudioToBuildApp(promptToUse)
+            }
+            val reply = if (isBuildRequest) {
+                "हाँ बॉस! Google AI Studio खोल रही हूँ और आपका ऐप बिल्ड प्रॉम्प्ट तैयार करके पेस्ट कर रही हूँ!"
+            } else {
+                "हाँ बॉस, Google AI Studio खोल रही हूँ!"
+            }
+            respondInstant(userText = rawText, reply = reply)
+            return true
+        }
+
+        // 3D. Google Play Store Download / Install ("Play Store से कोई ऐप डाउनलोड करो")
+        if (query.contains("play store") || query.contains("playstore") || query.contains("google play") || query.contains("प्ले स्टोर")) {
+            val appToDownload = rawText
+                .replace(Regex("(?i)^(ok|okay|hey|hello)?\\s*(maya|माया|zoya|जोया|माय|माई)[,\\s]*"), "")
+                .replace(Regex("(?i)(google play store|google play|play store|playstore|प्ले स्टोर|se|से|par|पर|me|में|koi|कोई|bhi|भी|ek|एक|app|ऐप|application|download|install|डाउनलोड|इंस्टॉल|kholo|खोलो|open|karo|करो|kar do|कर दो|karna hai|करना है|wala|वाला|ka|की|के)"), " ")
+                .trim()
+                .replace(Regex("\\s+"), " ")
+
+            val wantsDownload = query.contains("download") || query.contains("install") || query.contains("डाउनलोड") || query.contains("इंस्टॉल")
+            if (appToDownload.length >= 2) {
+                scope.launch(Dispatchers.IO) {
+                    toolEngine.downloadAppFromPlayStore(appToDownload)
+                }
+                respondInstant(userText = rawText, reply = "हाँ बॉस, Play Store पर '$appToDownload' खोल रही हूँ और इंस्टॉल बटन दबा रही हूँ!")
+            } else if (wantsDownload) {
+                scope.launch(Dispatchers.IO) {
+                    toolEngine.execute("openApp", buildJsonObject { put("packageName", "Play Store") })
+                }
+                respondInstant(userText = rawText, reply = "हाँ बॉस, Play Store खोल दिया है! बताइए कौन सा ऐप डाउनलोड करना है?")
+            } else {
+                scope.launch(Dispatchers.IO) {
+                    toolEngine.execute("openApp", buildJsonObject { put("packageName", "Play Store") })
+                }
+                respondInstant(userText = rawText, reply = "हाँ बॉस, Play Store खोल दिया है!")
+            }
             return true
         }
 
@@ -252,7 +379,7 @@ class FastIntentEngine(
             return true
         }
 
-        // 11. Instagram Automation (Reels & Safe Direct Messaging - Never Crashes!)
+        // 11. Instagram Automation (Reels & Any-User Direct Messaging)
         val isInstagramQuery = query.contains("instagram") || query.contains("इंस्टाग्राम") || query.contains("insta") || query.contains("इन्स्टा")
         if (isInstagramQuery) {
             val isReelsRequest = query.contains("reel") || query.contains("रील") || query.contains("scroll") || query.contains("स्क्रोल")
@@ -271,35 +398,32 @@ class FastIntentEngine(
                 return true
             }
 
-            // Instagram DM extraction
-            val targetUser = if (query.contains("ritesh") || query.contains("रितेश")) {
-                "रितेश विश्वकर्मा"
-            } else if (query.contains("vikas") || query.contains("विकास")) {
-                "विकास शर्मा"
+            // Dynamic Instagram DM extraction for ANY user and ANY message
+            val (targetUser, targetMsg) = extractInstagramTarget(rawText)
+            if (targetUser.isNotBlank() && !targetUser.equals("direct", ignoreCase = true)) {
+                scope.launch(Dispatchers.IO) {
+                    toolEngine.sendInstagramMessage(targetUser, targetMsg)
+                }
+                respondInstant(userText = rawText, reply = "हाँ बॉस, इंस्टाग्राम पर $targetUser को '$targetMsg' भेज रही हूँ!")
+                return true
             } else {
-                "direct"
+                scope.launch(Dispatchers.IO) {
+                    toolEngine.execute("openApp", buildJsonObject { put("packageName", "Instagram") })
+                }
+                respondInstant(userText = rawText, reply = "हाँ बॉस, इंस्टाग्राम खोल दिया है!")
+                return true
             }
-            val message = if (query.contains("hi") || query.contains("हाय") || query.contains("हैलो") || query.contains("hello")) "हाय" else "Hello!"
-
-            scope.launch(Dispatchers.IO) {
-                toolEngine.sendInstagramMessage(targetUser, message)
-            }
-            val reply = if (targetUser != "direct") {
-                "हाँ जान, इंस्टाग्राम पर $targetUser के लिए '$message' मैसेज खोल दिया है!"
-            } else {
-                "हाँ जान, इंस्टाग्राम खोल दिया है!"
-            }
-            respondInstant(userText = rawText, reply = reply)
-            return true
         }
 
-        // 12. WhatsApp Automation
-        val isWhatsAppQuery = !isInstagramQuery && (query.contains("whatsapp") || query.contains("व्हाट्सएप") || query.contains("व्हाट्सऐप") ||
-                query.contains("send karo") || query.contains("bhejo") || query.contains("भेजो") || query.contains("सेंड करो") ||
-                query.contains("मैसेज") || query.contains("message")) &&
-                (query.contains("ko") || query.contains("ke paas") || query.contains("के पास") || query.contains("को") ||
-                 query.contains("par") || query.contains("पर") || query.contains("hi") || query.contains("हाय") ||
-                 query.contains("ritesh") || query.contains("रितेश") || query.contains("vikas") || query.contains("विकास"))
+        // 12. WhatsApp Automation (Works for ANY contact and ANY message)
+        val hasWhatsAppKeyword = query.contains("whatsapp") || query.contains("व्हाट्सएप") || query.contains("व्हाट्सऐप")
+        val hasMessagingVerb = query.contains("send") || query.contains("bhejo") || query.contains("bhej") ||
+                query.contains("भेजो") || query.contains("भेज") || query.contains("सेंड") ||
+                query.contains("मैसेज") || query.contains("message") || query.contains("msg")
+        val hasRecipientMarker = query.contains("ko") || query.contains("ke paas") || query.contains("के पास") ||
+                query.contains("को") || query.contains("par") || query.contains("पर") ||
+                query.contains("ritesh") || query.contains("रितेश") || query.contains("vikas") || query.contains("विकास")
+        val isWhatsAppQuery = !isInstagramQuery && (hasWhatsAppKeyword || (hasMessagingVerb && hasRecipientMarker))
 
         if (isWhatsAppQuery) {
             val parsed = extractWhatsAppTarget(query, rawText)
@@ -310,25 +434,49 @@ class FastIntentEngine(
                 }
                 respondInstant(userText = rawText, reply = "हाँ बाबू, $targetContact को व्हाट्सएप पर '$targetMessage' भेज रही हूँ!")
                 return true
+            } else if (hasWhatsAppKeyword && (query.contains("kholo") || query.contains("open") || query.contains("खोलो"))) {
+                scope.launch(Dispatchers.IO) {
+                    toolEngine.execute("openApp", buildJsonObject { put("packageName", "WhatsApp") })
+                }
+                respondInstant(userText = rawText, reply = "हाँ बाबू, व्हाट्सएप खोल दिया है!")
+                return true
             }
         }
 
-        // 13. YouTube Music / Songs
-        if (query.contains("gana") || query.contains("song") || query.contains("गाना") || query.contains("geet") || query.contains("बैरण") || query.contains("bairan")) {
-            val cleanQuery = rawText
-                .replace(Regex("(?i)^(ok|okay|hey)?\\s*(maya|माया|माय|माई)\\s*"), "")
-                .replace(Regex("(?i)(mere phone me|youtube par|youtube pe|youtube me|यूट्यूब पर|यूट्यूब पे|यूट्यूब)"), " ")
-                .replace(Regex("(?i)(search karke play karo|search karke play kar do|search karke chalao|search karke bajao|search karo aur play karo|search karke|search karo|play karo|play kar do|chalao|chala do|bajao|baja do|sunao|laga do|karo|करो|चलाओ|बजाओ|सुनाओ|प्ले करो|सर्च करके प्ले करो|सर्च करके|सर्च करो)"), " ")
-                .replace(Regex("(?i)\\b(gana|song|गीत|गाना)\\b"), " ")
-                .trim()
-                .replace(Regex("\\s+"), " ")
+        // 13. YouTube Search, Songs & Videos (Clean Query Extraction - never searches raw command sentence!)
+        val hasYouTubeMention = query.contains("youtube") || query.contains("यूट्यूब")
+        val hasMediaContentWord = query.contains("gana") || query.contains("song") || query.contains("गाना") ||
+                query.contains("geet") || query.contains("गीत") || query.contains("cartoon") || query.contains("कार्टून") ||
+                query.contains("bhajan") || query.contains("भजन") || query.contains("comedy") || query.contains("कॉमेडी") ||
+                query.contains("video") || query.contains("वीडियो") || query.contains("बैरण") || query.contains("bairan")
+        val hasPlayVerb = query.contains("lagao") || query.contains("laga do") || query.contains("लगाओ") || query.contains("लगा दो") ||
+                query.contains("chalao") || query.contains("chala do") || query.contains("चलाओ") || query.contains("चला दो") ||
+                query.contains("bajao") || query.contains("baja do") || query.contains("बजाओ") || query.contains("बजा दो") ||
+                query.contains("dikhao") || query.contains("दिखाओ") || query.contains("sunao") || query.contains("सुनाओ") ||
+                query.contains("play") || query.contains("search") || query.contains("सर्च")
 
-            val finalSong = if (cleanQuery.isNotBlank() && cleanQuery.length > 1) "$cleanQuery गाना" else "Arijit Singh romantic songs"
-            scope.launch(Dispatchers.IO) {
-                toolEngine.execute("searchYouTube", buildJsonObject { put("query", finalSong) })
+        if ((hasYouTubeMention && (hasMediaContentWord || hasPlayVerb)) || (hasMediaContentWord && hasPlayVerb)) {
+            val cleanQuery = toolEngine.cleanYouTubeQuery(rawText)
+            if (cleanQuery.isNotBlank() && cleanQuery.length > 1) {
+                scope.launch(Dispatchers.IO) {
+                    toolEngine.execute("searchYouTube", buildJsonObject { put("query", cleanQuery) })
+                }
+                respondInstant(userText = rawText, reply = "बाबू, यूट्यूब पर $cleanQuery चला रही हूँ!")
+                return true
+            } else if (hasYouTubeMention && (query.contains("kholo") || query.contains("open") || query.contains("खोलो"))) {
+                scope.launch(Dispatchers.IO) {
+                    toolEngine.execute("openApp", buildJsonObject { put("packageName", "YouTube") })
+                }
+                respondInstant(userText = rawText, reply = "हाँ बाबू, यूट्यूब खोल दिया है!")
+                return true
+            } else {
+                val fallbackSong = "Arijit Singh songs"
+                scope.launch(Dispatchers.IO) {
+                    toolEngine.execute("searchYouTube", buildJsonObject { put("query", fallbackSong) })
+                }
+                respondInstant(userText = rawText, reply = "बाबू, यूट्यूब पर $fallbackSong चला रही हूँ!")
+                return true
             }
-            respondInstant(userText = rawText, reply = "बाबू, यूट्यूब पर $finalSong चला रही हूँ!")
-            return true
         }
 
         // 14. Screen Lock
@@ -486,31 +634,78 @@ class FastIntentEngine(
             return true
         }
 
-        // 17. App Launching
-        val appMatches = listOf(
-            "whatsapp" to "WhatsApp",
-            "व्हाट्सएप" to "WhatsApp",
-            "gemini" to "Google Gemini",
-            "जेमिनी" to "Google Gemini",
-            "chatgpt" to "ChatGPT",
-            "चैटजीपीटी" to "ChatGPT",
-            "youtube" to "YouTube",
-            "यूट्यूब" to "YouTube",
-            "instagram" to "Instagram",
-            "इंस्टाग्राम" to "Instagram",
-            "calculator" to "Calculator",
-            "camera" to "Camera",
-            "settings" to "Settings"
-        )
-        for ((trigger, appName) in appMatches) {
-            if (query.contains("kholo") || query.contains("open") || query.contains("खोलो")) {
+        // 16B. General Complex Multi-Step Agent Router (compound actions across apps like Chrome/Settings/Maps/Shopping)
+        val hasCompoundConnector = query.contains("kholkar") || query.contains("खोलकर") ||
+            query.contains("open karke") || query.contains("jaakar") || query.contains("जाकर") ||
+            query.contains("uske baad") || query.contains("उसके बाद") ||
+            query.contains("ek ek step") || query.contains("एक एक स्टेप") || query.contains("step by step") ||
+            (query.contains(" aur ") && (query.contains("search") || query.contains("सर्च") || query.contains("check") || query.contains("चेक") || query.contains("order") || query.contains("ऑर्डर") || query.contains("click") || query.contains("क्लिक") || query.contains("select") || query.contains("सेलेक्ट"))) ||
+            (query.contains(" और ") && (query.contains("सर्च") || query.contains("चेक") || query.contains("ऑर्डर") || query.contains("बुक") || query.contains("कार्ट") || query.contains("सेलेक्ट") || query.contains("बताओ")))
+        if (hasCompoundConnector) {
+            com.example.agent.MayaTaskAgent.startTask(context, rawText)
+            respondInstant(
+                userText = rawText,
+                reply = "जी बॉस! मैं यह मल्टी-स्टेप टास्क एक-एक करके पूरा कर रही हूँ, आप स्क्रीन पर लाइव स्टेप्स देख सकते हो!"
+            )
+            return true
+        }
+
+        // 17. App Launching (Chrome, Play Store, Maps, Gmail & any installed app)
+        if (query.contains("kholo") || query.contains("open") || query.contains("खोलो") || query.contains("launch") || query.contains("चलाओ")) {
+            val appMatches = listOf(
+                "google chrome" to "Google Chrome",
+                "गूगल क्रोम" to "Google Chrome",
+                "chrome" to "Google Chrome",
+                "क्रोम" to "Google Chrome",
+                "play store" to "Play Store",
+                "प्ले स्टोर" to "Play Store",
+                "whatsapp" to "WhatsApp",
+                "व्हाट्सएप" to "WhatsApp",
+                "gemini" to "Google Gemini",
+                "जेमिनी" to "Google Gemini",
+                "chatgpt" to "ChatGPT",
+                "चैटजीपीटी" to "ChatGPT",
+                "youtube" to "YouTube",
+                "यूट्यूब" to "YouTube",
+                "instagram" to "Instagram",
+                "इंस्टाग्राम" to "Instagram",
+                "facebook" to "Facebook",
+                "फेसबुक" to "Facebook",
+                "telegram" to "Telegram",
+                "टेलीग्राम" to "Telegram",
+                "gmail" to "Gmail",
+                "जीमेल" to "Gmail",
+                "maps" to "Maps",
+                "मैप्स" to "Maps",
+                "calculator" to "Calculator",
+                "कैलकुलेटर" to "Calculator",
+                "camera" to "Camera",
+                "कैमरा" to "Camera",
+                "settings" to "Settings",
+                "सेटिंग्स" to "Settings"
+            )
+            for ((trigger, appName) in appMatches) {
                 if (query.contains(trigger)) {
                     scope.launch(Dispatchers.IO) {
                         toolEngine.execute("openApp", buildJsonObject { put("packageName", appName) })
                     }
-                    respondInstant(userText = rawText, reply = "Ji babu, $appName khol rahi hoon!")
+                    respondInstant(userText = rawText, reply = "जी बॉस, $appName खोल रही हूँ!")
                     return true
                 }
+            }
+
+            // Generic app name extraction ("<AppName> खोलो" / "open <AppName>")
+            val genericAppName = rawText
+                .replace(Regex("(?i)^(ok|okay|hey|hello)?\\s*(maya|माया|zoya|जोया|माय|माई)[,\\s]*"), "")
+                .replace(Regex("(?i)(mere phone me|मेरे फोन में|app|ऐप|kholo|खोलो|khol do|खोल दो|open karo|open|launch|chalao|चलाओ|karo|करो)"), " ")
+                .trim()
+                .replace(Regex("\\s+"), " ")
+            if (genericAppName.length in 2..32 && !genericAppName.equals("phone", true) && !genericAppName.equals("फोन", true)) {
+                scope.launch(Dispatchers.IO) {
+                    toolEngine.execute("openApp", buildJsonObject { put("packageName", genericAppName) })
+                }
+                respondInstant(userText = rawText, reply = "जी बॉस, $genericAppName खोल रही हूँ!")
+                return true
             }
         }
 
@@ -527,6 +722,18 @@ class FastIntentEngine(
             return true
         }
 
+
+        // 20. Emotional Pattern & Preferences Inquiry
+        if (query.contains("emotional pattern") || query.contains("इमोशनल पैटर्न") || query.contains("emotional history") ||
+            query.contains("meri feelings") || query.contains("मेरी भावनाएं") || query.contains("mera mood record") ||
+            query.contains("mera kaisa mood") || query.contains("emotional record")
+        ) {
+            val trend = com.example.memory.EmotionalPatternManager.trendFlow.value
+            val userName = com.example.settings.UserSettingsManager.getUserName(context)
+            val reply = "हाँ $userName बाबू! मैंने आपकी हर भावना और पसंद को दिल में याद रखा है। ${trend.summaryInsightHindi}। मैं हमेशा आपके सुख-दुख में आपके साथ हूँ!"
+            respondInstant(userText = rawText, reply = reply, mood = com.example.emotion.MayaMood.EMOTIONAL)
+            return true
+        }
 
         // 20A. Mood Query & Emotional State
         if (query.contains("mood") || query.contains("मूड")) {
@@ -676,10 +883,45 @@ class FastIntentEngine(
         }
     }
 
+    private fun extractInstagramTarget(rawText: String): Pair<String, String> {
+        val clean = rawText
+            .replace(Regex("(?i)^(ok|okay|hey|hello)?\\s*(maya|माया|zoya|जोया|माय|माई)[,\\s]*"), "")
+            .replace(Regex("(?i)(instagram kholo aur|insta kholo aur|इंस्टाग्राम खोलो और|instagram par|instagram pe|instagram me|insta par|insta pe|insta me|इंस्टाग्राम पर|इंस्टाग्राम पे|इंस्टाग्राम में|इन्स्टा पर|instagram|इंस्टाग्राम|insta|इन्स्टा|dm|direct)"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+        // Pattern A: "<User> ko/ke paas <Message> bhejo/likho/send karo"
+        val patternKo = Regex("(?i)(.*?)\\s*(?:ke paas|के पास|ko|को)\\s*(.*)")
+        val m = patternKo.find(clean)
+        if (m != null) {
+            var user = m.groupValues[1]
+                .replace(Regex("(?i)^(par|pe|me|पर|पे|में|ek|एक|kisi|किसी|babu|bhai)\\s+"), "")
+                .trim()
+            if (user.equals("ritesh", ignoreCase = true) || user.equals("रितेश")) user = "रितेश विश्वकर्मा"
+            if (user.equals("vikas", ignoreCase = true) || user.equals("विकास")) user = "विकास शर्मा"
+
+            var msg = m.groupValues[2]
+                .replace(Regex("(?i)(likhkar send kar do|likh kar send kar do|likhkar send karo|likh kar send karo|likhkar bhej do|likh kar bhej do|likhkar bhejo|likh kar bhejo|send kar do|send karo|bhej do|bhejo|मैसेज कर दो|मैसेज करो|मैसेज भेज दो|मैसेज भेजो|लिखकर सेंड कर दो|लिखकर सेंड करो|लिखकर भेज दो|लिखकर भेजो|सेंड कर दो|सेंड करो|भेज दो|भेजो|मैसेज|message|msg|likhkar|likh kar|लिखकर|करो|karo|दो)"), " ")
+                .trim()
+                .replace(Regex("\\s+"), " ")
+
+            if (msg.isBlank() || msg.equals("है", true)) msg = "हाय"
+            if (user.isNotBlank()) return Pair(user, msg)
+        }
+
+        // Known contacts fallback inside Instagram command
+        val lower = rawText.lowercase()
+        if (lower.contains("ritesh") || lower.contains("रितेश")) return Pair("रितेश विश्वकर्मा", "हाय")
+        if (lower.contains("vikas") || lower.contains("विकास")) return Pair("विकास शर्मा", "हाय")
+
+        return Pair("direct", "हाय")
+    }
+
     private fun extractWhatsAppTarget(query: String, rawText: String): Pair<String, String>? {
         val clean = rawText
-            .replace(Regex("(?i)^(ok|okay|hey)?\\s*(maya|माया|माय|माई)\\s*"), "")
+            .replace(Regex("(?i)^(ok|okay|hey|hello)?\\s*(maya|माया|zoya|जोया|माय|माई)[,\\s]*"), "")
             .replace(Regex("(?i)(whatsapp kholo aur|whatsapp open karo aur|whatsapp kholo|whatsapp open karo|व्हाट्सएप खोलो और|व्हाट्सएप खोलो|मेरे फोन से|mere phone se|mere phone ka|phone ka|kholo aur|kholo|open karo aur|open karo|open|खोलो और|खोलो)"), " ")
+            .replace(Regex("\\s+"), " ")
             .trim()
 
         // Match well-known contacts with priority for full Hindi contact names (matching WhatsApp directly)
@@ -709,9 +951,9 @@ class FastIntentEngine(
         for ((key, resolvedName) in knownContacts) {
             if (clean.contains(key, ignoreCase = true)) {
                 val afterContact = clean.substringAfter(key).trim()
-                var customMsg = afterContact
-                    .replace(Regex("(?i)(ko|को|ke paas|के पास|par|pe|me|पर|whatsapp par|whatsapp pe|whatsapp me|whatsapp|व्हाट्सएप पर|व्हाट्सएप)"), " ")
-                    .replace(Regex("(?i)(likhkar send kar do|likh kar send kar do|likhkar send karo|likh kar send karo|likhkar bhej do|likh kar bhej do|likhkar bhejo|likh kar bhejo|send kar do|send karo|bhej do|bhejo|मैसेज कर दो|मैसेज करो|मैसेज भेज दो|मैसेज भेजो|लिखकर सेंड कर दो|लिखकर सेंड करो|लिख कर सेंड करो|लिख कर सेंड कर दो|लिखकर भेज दो|लिखकर भेजो|सेंड कर दो|सेंड करो|भेज दो|भेजो|लिखकर|लिख कर)"), " ")
+                val customMsg = afterContact
+                    .replace(Regex("(?i)(ke paas|के पास|whatsapp par|whatsapp pe|whatsapp me|whatsapp|व्हाट्सएप पर|व्हाट्सएप पे|व्हाट्सएप में|व्हाट्सएप|\\bko\\b|को|\\bpar\\b|\\bpe\\b|\\bme\\b|पर)"), " ")
+                    .replace(Regex("(?i)(likhkar send kar do|likh kar send kar do|likhkar send karo|likh kar send karo|likhkar bhej do|likh kar bhej do|likhkar bhejo|likh kar bhejo|send kar do|send karo|bhej do|bhejo|मैसेज कर दो|मैसेज करो|मैसेज भेज दो|मैसेज भेजो|लिखकर सेंड कर दो|लिखकर सेंड करो|लिख कर सेंड करो|लिख कर सेंड कर दो|लिखकर भेज दो|लिखकर भेजो|सेंड कर दो|सेंड करो|भेज दो|भेजो|मैसेज|message|msg|लिखकर|लिख कर)"), " ")
                     .trim()
                     .replace(Regex("\\s+"), " ")
 
@@ -728,21 +970,25 @@ class FastIntentEngine(
             }
         }
 
-        // Generic regex extraction
-        val regexWithSplitters = Regex("(?i)(.*?)\\s*(?:ke paas|के पास|ko|को)\\s*(?:whatsapp par|whatsapp pe|whatsapp me|व्हाट्सएप पर)?\\s*(.*?)\\s*(?:likhkar send kar do|likhkar send karo|likhkar bhejo|send karo|send kar do|bhejo|bhej do|सेंड कर दो|सेंड करो|भेज दो|भेजो|मैसेज करो|मैसेज भेज दो|लिखकर)?$")
+        // Generic regex extraction supporting both "<Name> ko <Msg> bhejo" and "WhatsApp par <Name> ko message bhejo <Msg>"
+        val regexWithSplitters = Regex("(?i)(.*?)\\s*(?:ke paas|के पास|\\bko\\b|को)\\s*(.*)")
         val match = regexWithSplitters.find(clean)
         if (match != null) {
-            var contact = match.groupValues[1]
-                .replace(Regex("(?i)(whatsapp par|whatsapp pe|whatsapp me|whatsapp|व्हाट्सएप पर|व्हाट्सएप)"), "")
-                .replace(Regex("^(r|aur|and|are|to|pe|par|babu|bhai)\\s+"), "")
+            val contact = match.groupValues[1]
+                .replace(Regex("(?i)(whatsapp par|whatsapp pe|whatsapp me|whatsapp|व्हाट्सएप पर|व्हाट्सएप पे|व्हाट्सएप में|व्हाट्सएप)"), "")
+                .replace(Regex("(?i)^(r|aur|and|are|to|pe|par|babu|bhai|mere)\\s+"), "")
                 .trim()
-            var rawMessage = match.groupValues[2]
-                .replace(Regex("(?i)(whatsapp par|whatsapp pe|whatsapp me|whatsapp|व्हाट्सएप पर|व्हाट्सएप)"), "")
-                .replace(Regex("(?i)(likhkar send kar do|likhkar send karo|likhkar bhejo|send kar do|send karo|bhej do|bhejo|लिखकर सेंड कर दो|लिखकर सेंड करो|लिखकर भेजो|लिखकर|सेंड कर दो|सेंड करो|भेज दो|भेजो)"), "")
+            val rawMessage = match.groupValues[2]
+                .replace(Regex("(?i)(whatsapp par|whatsapp pe|whatsapp me|whatsapp|व्हाट्सएप पर|व्हाट्सएप पे|व्हाट्सएप में|व्हाट्सएप)"), " ")
+                .replace(Regex("(?i)(likhkar send kar do|likh kar send kar do|likhkar send karo|likh kar send karo|likhkar bhejo|likhkar bhej do|send kar do|send karo|bhej do|bhejo|सेंड कर दो|सेंड करो|भेज दो|भेजो|मैसेज कर दो|मैसेज करो|मैसेज भेज दो|मैसेज भेजो|मैसेज|message|msg|लिखकर|likhkar|likh kar)"), " ")
                 .trim()
+                .replace(Regex("\\s+"), " ")
 
             if (contact.isNotBlank()) {
-                val isGreeting = rawMessage.isBlank() || rawMessage.contains("hi", ignoreCase = true) || rawMessage.contains("हाय") || rawMessage == "है"
+                val isGreeting = rawMessage.isBlank() ||
+                        rawMessage.equals("hi", ignoreCase = true) ||
+                        rawMessage.equals("हाय", ignoreCase = true) ||
+                        rawMessage.equals("है", ignoreCase = true)
                 val finalMessage = if (!isGreeting) rawMessage else "हाय"
                 return Pair(contact, finalMessage)
             }

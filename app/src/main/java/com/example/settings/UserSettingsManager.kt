@@ -91,6 +91,8 @@ object UserSettingsManager {
     private const val KEY_PICOVOICE_KEYWORD_FILE = "picovoice_keyword_file"
     private const val KEY_PORCUPINE_ENABLED = "porcupine_enabled"
     private const val KEY_PORCUPINE_SENSITIVITY = "porcupine_sensitivity"
+    private const val KEY_QUIET_SERVICE_NOTIFICATION = "quiet_service_notification"
+    private const val KEY_NATURAL_NEURAL_TTS = "natural_neural_tts_enabled"
 
     private fun getPrefs(context: Context): SharedPreferences {
         return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -193,11 +195,27 @@ object UserSettingsManager {
     }
 
     fun getSpeechSpeed(context: Context): Float {
-        return getPrefs(context).getFloat(KEY_SPEECH_SPEED, 1.0f)
+        return getPrefs(context).getFloat(KEY_SPEECH_SPEED, 0.97f)
     }
 
     fun setSpeechSpeed(context: Context, speed: Float) {
-        getPrefs(context).edit().putFloat(KEY_SPEECH_SPEED, speed).apply()
+        getPrefs(context).edit().putFloat(KEY_SPEECH_SPEED, speed.coerceIn(0.6f, 1.5f)).apply()
+    }
+
+    fun getSelectedSystemVoice(context: Context): String {
+        return getPrefs(context).getString("selected_system_tts_voice", "AUTO_FEMALE") ?: "AUTO_FEMALE"
+    }
+
+    fun setSelectedSystemVoice(context: Context, voiceName: String) {
+        getPrefs(context).edit().putString("selected_system_tts_voice", voiceName).apply()
+    }
+
+    fun getAssistantStandbyWakeMode(context: Context): Boolean {
+        return getPrefs(context).getBoolean("assistant_standby_wake_mode", true)
+    }
+
+    fun setAssistantStandbyWakeMode(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean("assistant_standby_wake_mode", enabled).apply()
     }
 
     fun getVoiceVolume(context: Context): Float {
@@ -205,7 +223,15 @@ object UserSettingsManager {
     }
 
     fun setVoiceVolume(context: Context, vol: Float) {
-        getPrefs(context).edit().putFloat(KEY_VOICE_VOLUME, vol).apply()
+        getPrefs(context).edit().putFloat(KEY_VOICE_VOLUME, vol.coerceIn(0.1f, 1.0f)).apply()
+    }
+
+    fun getNaturalNeuralTtsEnabled(context: Context): Boolean {
+        return getPrefs(context).getBoolean(KEY_NATURAL_NEURAL_TTS, true)
+    }
+
+    fun setNaturalNeuralTtsEnabled(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_NATURAL_NEURAL_TTS, enabled).apply()
     }
 
     fun getListenOnOpen(context: Context): Boolean {
@@ -217,11 +243,18 @@ object UserSettingsManager {
     }
 
     fun getWakeWordEnabled(context: Context): Boolean {
-        return getPrefs(context).getBoolean(KEY_WAKE_WORD_ENABLED, true)
+        val prefs = getPrefs(context)
+        if (prefs.contains(KEY_WAKE_WORD_ENABLED)) {
+            return prefs.getBoolean(KEY_WAKE_WORD_ENABLED, true)
+        }
+        return context.getSharedPreferences("ZoyaPrefs", Context.MODE_PRIVATE)
+            .getBoolean("handsfree_wake_word", true)
     }
 
     fun setWakeWordEnabled(context: Context, enabled: Boolean) {
         getPrefs(context).edit().putBoolean(KEY_WAKE_WORD_ENABLED, enabled).apply()
+        context.getSharedPreferences("ZoyaPrefs", Context.MODE_PRIVATE)
+            .edit().putBoolean("handsfree_wake_word", enabled).apply()
     }
 
     /**
@@ -262,12 +295,32 @@ object UserSettingsManager {
     }
 
     fun getPorcupineSensitivity(context: Context): Float {
-        return getPrefs(context).getFloat(KEY_PORCUPINE_SENSITIVITY, 0.70f)
+        return getPrefs(context).getFloat(KEY_PORCUPINE_SENSITIVITY, 0.70f).coerceIn(0.0f, 1.0f)
     }
 
     fun setPorcupineSensitivity(context: Context, sensitivity: Float) {
         val clamped = sensitivity.coerceIn(0.0f, 1.0f)
         getPrefs(context).edit().putFloat(KEY_PORCUPINE_SENSITIVITY, clamped).apply()
+    }
+
+    fun isHighSensitivityEnabled(context: Context): Boolean {
+        return getPorcupineSensitivity(context) >= 0.78f
+    }
+
+    fun getSensitivityPresetLabel(sensitivity: Float): String {
+        return when {
+            sensitivity < 0.45f -> "Low"
+            sensitivity < 0.78f -> "Balanced"
+            else -> "High"
+        }
+    }
+
+    fun getQuietServiceNotification(context: Context): Boolean {
+        return getPrefs(context).getBoolean(KEY_QUIET_SERVICE_NOTIFICATION, true)
+    }
+
+    fun setQuietServiceNotification(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_QUIET_SERVICE_NOTIFICATION, enabled).apply()
     }
 
     fun getAutoUnlockPin(context: Context): String {
@@ -588,11 +641,11 @@ object UserSettingsManager {
     }
 
     fun getVoicePitch(context: Context): Float {
-        return getPrefs(context).getFloat("voice_pitch", 1.07f)
+        return getPrefs(context).getFloat("voice_pitch", 1.04f)
     }
 
     fun setVoicePitch(context: Context, pitch: Float) {
-        getPrefs(context).edit().putFloat("voice_pitch", pitch.coerceIn(0.95f, 1.15f)).apply()
+        getPrefs(context).edit().putFloat("voice_pitch", pitch.coerceIn(0.80f, 1.40f)).apply()
     }
 
     fun getSecretModeLocked(context: Context): Boolean {

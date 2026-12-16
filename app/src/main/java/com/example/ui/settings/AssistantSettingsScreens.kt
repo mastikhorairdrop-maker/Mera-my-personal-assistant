@@ -29,14 +29,19 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ZoyaForegroundService
+import com.example.emotion.MayaMood
 import com.example.live.MayaSpeaker
 import com.example.memory.MayaMemoryManager
 import com.example.settings.PersonalityMode
 import com.example.settings.UserSettingsManager
+import com.example.settings.VoicePreferencesViewModel
 
 // --- 1. PERSONAL SETTINGS (नाम, लड़का/लड़की, फोन, म्यूजिक, API कीज) ---
 @Composable
@@ -229,18 +234,18 @@ fun MayaAssistantSettingsView(onNavigateBack: () -> Unit) {
     var drivingMode by remember { mutableStateOf(UserSettingsManager.getDrivingModeAutoReply(context)) }
 
     val voices = listOf(
-        "Aoede" to "मीठी और रोमांटिक वूमेन आवाज़ (Default)",
-        "Pari" to "परियों जैसी प्यारी और कोमल आवाज़",
-        "Zoya" to "गर्मजोशी और प्यार भरी स्वीट आवाज़",
-        "Kavya" to "स्पष्ट, मधुर और समझदार आवाज़",
-        "Kore" to "चुलबुली और नटखट वूमेन आवाज़",
-        "Leda" to "शांत, सौम्य और सुकूनभरी आवाज़",
-        "Laomedeia" to "सॉफ्ट और केयरिंग आवाज़",
-        "Despina" to "तेज और स्मार्ट आवाज़",
-        "Erinome" to "दोस्ताना और खुशमिजाज आवाज़",
-        "Callirrhoe" to "मॉडर्न और एनर्जेटिक आवाज़",
-        "Pulcherrima" to "सुरमयी और मखमली आवाज़",
-        "Sulafat" to "धीमी और सुकूनभरी आवाज़"
+        "Aoede" to "मीठी, क्यूट और नेचुरल वूमेन आवाज़ (Default)",
+        "Pari" to "परियों जैसी क्यूट और कोमल आवाज़ (Leda Neural)",
+        "Zoya" to "गर्मजोशी, प्यार और इमोशंस से भरी (Sulafat Neural)",
+        "Kavya" to "सॉफ्ट, केयरिंग और मधुर आवाज़ (Achernar Neural)",
+        "Laomedeia" to "खुशमिजाज, प्यारी और चंचल आवाज़",
+        "Vindemiatrix" to "शांत, सौम्य और दिल को छूने वाली आवाज़",
+        "Despina" to "स्मूद, एक्सप्रेसिव और स्मार्ट आवाज़",
+        "Kore" to "चुलबुली, साफ और प्यारी वूमेन आवाज़",
+        "Erinome" to "दोस्ताना और मुस्कुराती हुई आवाज़",
+        "Callirrhoe" to "मॉडर्न, स्वीट और नेचुरल आवाज़",
+        "Pulcherrima" to "सुरमयी, मीठी और मखमली आवाज़",
+        "Zephyr" to "एनर्जेटिक, लाइवली और रोमांटिक आवाज़"
     )
 
     Column(
@@ -318,31 +323,44 @@ fun MayaAssistantSettingsView(onNavigateBack: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(modifier = Modifier.weight(1f).clickable {
-                            selectedVoice = vName
-                            UserSettingsManager.setVoicePersona(context, vName)
-                        }) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    selectedVoice = vName
+                                    UserSettingsManager.setVoicePersona(context, vName)
+                                    UserSettingsManager.setVoiceName(context, vName)
+                                    MayaSpeaker.applyVoiceSettings(context)
+                                }
+                        ) {
                             Text(vName, color = if (isSelected) Color(0xFF00E5FF) else Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                             Text(vDesc, color = Color.Gray, fontSize = 11.sp)
                         }
 
-                        // Play Button
+                        // Play Button (48.dp touch target)
                         IconButton(
                             onClick = {
                                 selectedVoice = vName
                                 UserSettingsManager.setVoicePersona(context, vName)
-                                MayaSpeaker.applyVoiceSettings(context)
-                                MayaSpeaker.speak(context, "नमस्ते बाबू! मैं माया हूँ, कैसी लग रही है मेरी यह प्यारी सी आवाज़?")
+                                UserSettingsManager.setVoiceName(context, vName)
+                                MayaSpeaker.applyVoiceSettings(context, MayaMood.LOVING)
+                                MayaSpeaker.speak(
+                                    context = context,
+                                    text = "नमस्ते बाबू! मैं माया हूँ... कैसी लग रही है मेरी यह प्यारी और नेचुरल आवाज़?",
+                                    flush = true,
+                                    mood = MayaMood.LOVING
+                                )
                             },
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(48.dp)
+                                .testTag("play_voice_${vName.lowercase()}")
                                 .background(if (isSelected) Color(0xFF00E5FF) else Color(0xFF334155), CircleShape)
                         ) {
                             Icon(
                                 Icons.Default.PlayArrow,
-                                contentDescription = "Play",
+                                contentDescription = "Play $vName voice",
                                 tint = if (isSelected) Color.Black else Color.White,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                     }
@@ -453,12 +471,11 @@ fun MayaAssistantSettingsView(onNavigateBack: () -> Unit) {
 
 // --- 3. VOICE ENGINE (Normal vs Advanced Agentic Beta, Maya Swift / Soul / Mind) ---
 @Composable
-fun VoiceEngineView(onNavigateBack: () -> Unit) {
-    val context = LocalContext.current
-    var engineMode by remember { mutableStateOf(UserSettingsManager.getVoiceEngineMode(context)) }
-    var engineModel by remember { mutableStateOf(UserSettingsManager.getVoiceEngineModel(context)) }
-    var speed by remember { mutableFloatStateOf(UserSettingsManager.getSpeechSpeed(context)) }
-    var pitch by remember { mutableFloatStateOf(UserSettingsManager.getVoicePitch(context)) }
+fun VoiceEngineView(
+    onNavigateBack: () -> Unit,
+    voiceViewModel: VoicePreferencesViewModel = viewModel()
+) {
+    val uiState by voiceViewModel.uiState.collectAsStateWithLifecycle()
 
     Column(
         modifier = Modifier
@@ -469,26 +486,174 @@ fun VoiceEngineView(onNavigateBack: () -> Unit) {
             .verticalScroll(rememberScrollState())
     ) {
         Spacer(modifier = Modifier.height(10.dp))
-        SubScreenHeader(title = "Voice Engine", subtitle = "सुपर-फास्ट ऑडियो इंजन और लेटेंसी कंट्रोल", onNavigateBack = onNavigateBack)
+        SubScreenHeader(title = "Voice Engine", subtitle = "नेचुरल वूमेन वॉइस, पिच और Google Assistant मोड", onNavigateBack = onNavigateBack)
         Spacer(modifier = Modifier.height(16.dp))
 
         CardSection(title = "⚙️ इंजन मोड") {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("Normal Standard" to "standard", "Advanced Agentic Beta 🔥" to "agentic_beta").forEach { (label, mode) ->
-                    val isSelected = engineMode.equals(mode, ignoreCase = true)
+                    val isSelected = uiState.engineMode.equals(mode, ignoreCase = true)
                     Surface(
                         modifier = Modifier
                             .weight(1f)
-                            .clickable {
-                                engineMode = mode
-                                UserSettingsManager.setVoiceEngineMode(context, mode)
-                            },
+                            .clickable { voiceViewModel.setEngineMode(mode) },
                         shape = RoundedCornerShape(12.dp),
                         color = if (isSelected) Color(0xFF00E5FF).copy(alpha = 0.2f) else Color(0xFF1E293B),
                         border = BorderStroke(1.dp, if (isSelected) Color(0xFF00E5FF) else Color.White.copy(alpha = 0.1f))
                     ) {
                         Column(modifier = Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(label, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        CardSection(title = "🌙 Google Assistant स्टैंडबाय मोड") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "जब बुलाएं तभी जागे (Sleep until called)",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        "बिना बुलाए चुपचाप सोती रहेगी, सिर्फ 'Ok Maya' या टैप करने पर जागेगी",
+                        color = Color.LightGray,
+                        fontSize = 11.sp
+                    )
+                }
+                Switch(
+                    checked = uiState.assistantStandbyWakeMode,
+                    onCheckedChange = { voiceViewModel.setAssistantStandbyWakeMode(it) }
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        val context = LocalContext.current
+        CardSection(title = "✨ क्यूट और इमोशनल नेचुरल वॉइस (Built-in Neural TTS)") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        "असली क्यूट, स्वीट और इमोशनल आवाज़",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        "रोबोटिक TTS की जगह बिल्ट-इन न्यूरल वूमेन वॉइस (दिल से बात करने वाले इमोशंस के साथ)",
+                        color = Color.LightGray,
+                        fontSize = 11.sp
+                    )
+                }
+                Switch(
+                    checked = uiState.naturalNeuralTtsEnabled,
+                    onCheckedChange = { voiceViewModel.setNaturalNeuralTtsEnabled(it) },
+                    modifier = Modifier.testTag("neural_tts_toggle")
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        if (uiState.isOfflineHindiNeuralInstalled) {
+                            "✅ ऑफ़लाइन HD हिंदी वूमेन वॉइस इंस्टॉल्ड है"
+                        } else {
+                            "📥 ऑफ़लाइन नेचुरल हिंदी वूमेन TTS इंस्टॉल करें"
+                        },
+                        color = if (uiState.isOfflineHindiNeuralInstalled) Color(0xFF34D399) else Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        "बिना इंटरनेट के भी मीठी और नेचुरल बैकअप आवाज़ के लिए Google Hindi Female TTS पैक इंस्टॉल करें",
+                        color = Color.Gray,
+                        fontSize = 10.sp
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            OutlinedButton(
+                onClick = {
+                    val launched = voiceViewModel.installOfflineHindiTts()
+                    if (!launched) {
+                        Toast.makeText(
+                            context,
+                            "कृपया फोन Settings -> Text-to-Speech में Google Hindi वॉइस डाउनलोड करें",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                },
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF00E5FF)),
+                border = BorderStroke(1.dp, Color(0xFF00E5FF)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("install_offline_tts_button")
+            ) {
+                Icon(
+                    Icons.Default.Download,
+                    contentDescription = "Install offline natural Hindi TTS",
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    if (uiState.isOfflineHindiNeuralInstalled) "वॉइस पैक मैनेज / अपडेट करें" else "नेचुरल हिंदी TTS इंस्टॉल करें",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        CardSection(title = "👩 वूमेन वॉइस चयन (Natural Female TTS)") {
+            uiState.availableFemaleVoices.take(6).forEach { voiceOpt ->
+                val isSelected = uiState.selectedSystemVoiceId == voiceOpt.id
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 3.dp)
+                        .clickable { voiceViewModel.setSelectedSystemVoice(voiceOpt.id) },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isSelected) Color(0xFF00E5FF).copy(alpha = 0.16f) else Color(0xFF1E293B),
+                    border = BorderStroke(1.dp, if (isSelected) Color(0xFF00E5FF) else Color.White.copy(alpha = 0.08f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(voiceOpt.label, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            Text(voiceOpt.id, color = Color.Gray, fontSize = 10.sp)
+                        }
+                        if (isSelected) {
+                            Icon(Icons.Default.CheckCircle, contentDescription = "Selected voice", tint = Color(0xFF00E5FF))
                         }
                     }
                 }
@@ -505,15 +670,12 @@ fun VoiceEngineView(onNavigateBack: () -> Unit) {
             )
             models.forEach { (name, pair) ->
                 val (desc, key) = pair
-                val isSelected = engineModel.equals(key, ignoreCase = true)
+                val isSelected = uiState.engineModel.equals(key, ignoreCase = true)
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 4.dp)
-                        .clickable {
-                            engineModel = key
-                            UserSettingsManager.setVoiceEngineModel(context, key)
-                        },
+                        .clickable { voiceViewModel.setEngineModel(key) },
                     shape = RoundedCornerShape(12.dp),
                     color = if (isSelected) Color(0xFFFF007F).copy(alpha = 0.18f) else Color(0xFF1E293B),
                     border = BorderStroke(1.dp, if (isSelected) Color(0xFFFF007F) else Color.White.copy(alpha = 0.1f))
@@ -537,42 +699,37 @@ fun VoiceEngineView(onNavigateBack: () -> Unit) {
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        CardSection(title = "🎛️ पिच और स्पीड फाइन-ट्यूनिंग") {
-            Text("स्पीड (Speed): ${(speed * 100).toInt()}%", color = Color.White, fontSize = 12.sp)
+        CardSection(title = "🎛️ पिच और स्पीड फाइन-ट्यूनिंग (ViewModel Saved)") {
+            Text("बोलने की स्पीड (Speaking Rate): ${String.format("%.2fx", uiState.speechRate)}", color = Color.White, fontSize = 12.sp)
             Slider(
-                value = speed,
-                onValueChange = {
-                    speed = it
-                    UserSettingsManager.setSpeechSpeed(context, it)
-                },
-                valueRange = 0.6f..1.6f,
+                value = uiState.speechRate,
+                onValueChange = { voiceViewModel.setSpeechRate(it) },
+                valueRange = 0.6f..1.5f,
                 colors = SliderDefaults.colors(thumbColor = Color(0xFF00E5FF), activeTrackColor = Color(0xFF00E5FF))
             )
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            Text("पिच (Pitch - मिठास): ${(pitch * 100).toInt()}%", color = Color.White, fontSize = 12.sp)
+            Text("वॉइस पिच (Sweet Female Pitch): ${String.format("%.2f", uiState.pitch)}", color = Color.White, fontSize = 12.sp)
             Slider(
-                value = pitch,
-                onValueChange = {
-                    pitch = it
-                    UserSettingsManager.setVoicePitch(context, it)
-                },
-                valueRange = 0.8f..1.5f,
+                value = uiState.pitch,
+                onValueChange = { voiceViewModel.setPitch(it) },
+                valueRange = 0.80f..1.40f,
                 colors = SliderDefaults.colors(thumbColor = Color(0xFFFF4081), activeTrackColor = Color(0xFFFF4081))
             )
 
             Spacer(modifier = Modifier.height(8.dp))
 
             Button(
-                onClick = {
-                    MayaSpeaker.speak(context, "यह माया की आवाज का टेस्ट है। गति और मिठास सेट हो चुकी है।")
-                },
+                onClick = { voiceViewModel.testVoice() },
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E5FF)),
                 shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("voice_engine_test_button")
             ) {
-                Text("🔊 आवाज का टेस्ट करें", color = Color.Black, fontWeight = FontWeight.Bold)
+                Text("🔊 प्यारी वूमेन वॉइस का टेस्ट करें", color = Color.Black, fontWeight = FontWeight.Bold)
             }
         }
         Spacer(modifier = Modifier.height(24.dp))
@@ -970,9 +1127,14 @@ fun BackupSettingsView(onNavigateBack: () -> Unit) {
         SubScreenHeader(title = "Backup & Restore", subtitle = "अपनी सभी यादें और चैट्स सुरक्षित करें", onNavigateBack = onNavigateBack)
         Spacer(modifier = Modifier.height(16.dp))
 
+        val emotionalLogs by com.example.memory.EmotionalPatternManager.logsFlow.collectAsState()
+        val emotionalTrend by com.example.memory.EmotionalPatternManager.trendFlow.collectAsState()
+
         CardSection(title = "💾 बैकअप स्थिति") {
             Text("• कुल सुरक्षित यादें: ${memories.size}", color = Color(0xFF00E5FF), fontSize = 13.sp)
             Text("• बातचीत संदेश: ${chats.size}", color = Color.White, fontSize = 13.sp)
+            Text("• भावनात्मक यादें और मिज़ाज: ${emotionalLogs.size}", color = Color(0xFFC084FC), fontSize = 13.sp)
+            Text("• मिज़ाज स्थिति: ${emotionalTrend.summaryInsightHindi}", color = Color.LightGray, fontSize = 11.sp)
 
             Spacer(modifier = Modifier.height(14.dp))
 

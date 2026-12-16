@@ -37,9 +37,15 @@ class MayaAccessibilityService : AccessibilityService() {
         var shouldAutoClickInstagram = false
         var targetInstagramUser: String? = null
         var targetInstagramMessage: String? = null
+        private var instagramSearchTyped = false
 
         // YouTube flags
         var shouldAutoClickYouTube = false
+
+        // Play Store & AI Studio flags
+        var shouldAutoClickPlayStoreInstall = false
+        var shouldPasteAiStudioPrompt = false
+        var targetAiStudioPrompt: String? = null
 
         private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -222,8 +228,22 @@ class MayaAccessibilityService : AccessibilityService() {
             shouldAutoClickInstagram = true
             targetInstagramUser = username
             targetInstagramMessage = message
+            instagramSearchTyped = false
             scheduleInstagramSendRetry(0)
-            mainHandler.postDelayed({ shouldAutoClickInstagram = false }, 18000)
+            mainHandler.postDelayed({ shouldAutoClickInstagram = false }, 28000)
+        }
+
+        fun startPlayStoreInstallWatcher() {
+            shouldAutoClickPlayStoreInstall = true
+            schedulePlayStoreInstallRetry(0)
+            mainHandler.postDelayed({ shouldAutoClickPlayStoreInstall = false }, 20000)
+        }
+
+        fun startAiStudioPromptPaster(prompt: String) {
+            shouldPasteAiStudioPrompt = true
+            targetAiStudioPrompt = prompt
+            scheduleAiStudioPromptRetry(0)
+            mainHandler.postDelayed({ shouldPasteAiStudioPrompt = false }, 22000)
         }
 
         private fun findWhatsAppEntryBox(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
@@ -238,11 +258,27 @@ class MayaAccessibilityService : AccessibilityService() {
                 val nodes = root.findAccessibilityNodeInfosByViewId(id)
                 if (nodes.isNotEmpty()) return nodes[0]
             }
-            return findFirstEditableNode(root)
+            // Fallback: find bottom-most editable node (ignore top search bars)
+            val allEditables = mutableListOf<AccessibilityNodeInfo>()
+            collectEditableNodes(root, allEditables)
+            return allEditables.firstOrNull { node ->
+                val b = Rect()
+                node.getBoundsInScreen(b)
+                val resName = node.viewIdResourceName?.lowercase() ?: ""
+                !resName.contains("search") && b.top > 350
+            }
+        }
+
+        private fun collectEditableNodes(node: AccessibilityNodeInfo, out: MutableList<AccessibilityNodeInfo>) {
+            if (node.isEditable) out.add(node)
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                collectEditableNodes(child, out)
+            }
         }
 
         private fun scheduleWhatsAppSendRetry(attempt: Int) {
-            if (!shouldAutoClickWhatsApp || attempt > 40) return
+            if (!shouldAutoClickWhatsApp || attempt > 45) return
             mainHandler.postDelayed({
                 val inst = instance
                 if (inst != null && shouldAutoClickWhatsApp) {
@@ -251,65 +287,47 @@ class MayaAccessibilityService : AccessibilityService() {
                         if (root != null) {
                             val msg = targetWhatsAppMessage ?: "हाय"
                             val entryBox = findWhatsAppEntryBox(root)
-                            
+
                             if (entryBox != null) {
                                 val currentText = entryBox.text?.toString() ?: ""
-                                if (currentText.isBlank()) {
+                                val hintText = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    entryBox.hintText?.toString() ?: ""
+                                } else ""
+                                val isEmptyOrHint = currentText.isBlank() || currentText.equals(hintText, ignoreCase = true) ||
+                                    currentText.equals("Message", ignoreCase = true) || currentText.equals("मैसेज", ignoreCase = true)
+
+                                if (isEmptyOrHint) {
+                                    entryBox.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
                                     val args = Bundle().apply {
                                         putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, msg)
                                     }
-                                    entryBox.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-                                    entryBox.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                                    val setOk = entryBox.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
 
-                                    try {
-                                        val clipboard = inst.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                        clipboard?.setPrimaryClip(ClipData.newPlainText("WAMsg", msg))
-                                        entryBox.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-                                    } catch (_: Exception) {}
-                                }
-                            }
-
-                            // Try clicking Send button via view IDs & content descriptions
-                            var clicked = inst.searchAndClickSendButton(root)
-
-                            // If not clicked, calculate and dispatch physical click directly right of entryBox
-                            if (!clicked) {
-                                val dm = inst.resources.displayMetrics
-                                val sendX = if (entryBox != null) {
-                                    val b = Rect()
-                                    entryBox.getBoundsInScreen(b)
-                                    if (b.right > 0 && b.right < dm.widthPixels) {
-                                        (b.right + (dm.widthPixels - b.right) * 0.5f).coerceIn(b.right + 20f, dm.widthPixels - 15f)
-                                    } else {
-                                        dm.widthPixels * 0.92f
+                                    // Only paste via clipboard if ACTION_SET_TEXT did not populate text
+                                    if (!setOk || entryBox.text.isNullOrBlank()) {
+                                        try {
+                                            val clipboard = inst.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            clipboard?.setPrimaryClip(ClipData.newPlainText("WAMsg", msg))
+                                            entryBox.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                                        } catch (_: Exception) {}
                                     }
+
+                                    // Wait briefly so WhatsApp swaps Voice Mic -> Send Arrow, then click Send!
+                                    mainHandler.postDelayed({
+                                        val refreshedRoot = inst.rootInActiveWindow ?: return@postDelayed
+                                        val refreshedBox = findWhatsAppEntryBox(refreshedRoot)
+                                        if (refreshedBox != null && !refreshedBox.text.isNullOrBlank()) {
+                                            clickWhatsAppSendAndVerify(inst, refreshedRoot, refreshedBox, attempt)
+                                        } else {
+                                            scheduleWhatsAppSendRetry(attempt + 1)
+                                        }
+                                    }, 220)
+                                    return@postDelayed
                                 } else {
-                                    dm.widthPixels * 0.92f
+                                    // Message is already typed (e.g., from api.whatsapp.com intent) -> Send now!
+                                    clickWhatsAppSendAndVerify(inst, root, entryBox, attempt)
+                                    return@postDelayed
                                 }
-
-                                val sendY = if (entryBox != null) {
-                                    val b = Rect()
-                                    entryBox.getBoundsInScreen(b)
-                                    if (b.centerY() > 0) b.centerY().toFloat() else dm.heightPixels * 0.94f
-                                } else {
-                                    dm.heightPixels * 0.94f
-                                }
-
-                                clicked = dispatchGestureClick(sendX, sendY)
-                            }
-
-                            if (clicked) {
-                                Log.d(TAG, "WhatsApp send triggered on attempt $attempt")
-                                mainHandler.postDelayed({
-                                    val activeRoot = inst.rootInActiveWindow
-                                    val currentBox = activeRoot?.let { findWhatsAppEntryBox(it) }
-                                    if (currentBox == null || currentBox.text?.toString().isNullOrBlank()) {
-                                        shouldAutoClickWhatsApp = false
-                                    } else {
-                                        scheduleWhatsAppSendRetry(attempt + 1)
-                                    }
-                                }, 350)
-                                return@postDelayed
                             }
                         }
                     } catch (e: Exception) {
@@ -317,11 +335,74 @@ class MayaAccessibilityService : AccessibilityService() {
                     }
                     scheduleWhatsAppSendRetry(attempt + 1)
                 }
-            }, 250)
+            }, 300)
+        }
+
+        private fun clickWhatsAppSendAndVerify(
+            inst: MayaAccessibilityService,
+            root: AccessibilityNodeInfo,
+            entryBox: AccessibilityNodeInfo,
+            attempt: Int
+        ) {
+            var clicked = inst.searchAndClickSendButton(root, allowVoiceButtonFallback = false)
+
+            if (!clicked) {
+                val dm = inst.resources.displayMetrics
+                val b = Rect()
+                entryBox.getBoundsInScreen(b)
+                val sendX = if (b.right > 0 && b.right < dm.widthPixels - 20) {
+                    (b.right + (dm.widthPixels - b.right) * 0.55f).coerceIn(b.right + 18f, dm.widthPixels - 18f)
+                } else {
+                    dm.widthPixels * 0.92f
+                }
+                val sendY = if (b.centerY() > 0) b.centerY().toFloat() else dm.heightPixels * 0.93f
+                clicked = dispatchGestureClick(sendX, sendY)
+            }
+
+            if (clicked) {
+                Log.d(TAG, "WhatsApp Send clicked on attempt $attempt, verifying delivery...")
+                mainHandler.postDelayed({
+                    val activeRoot = inst.rootInActiveWindow
+                    val currentBox = activeRoot?.let { findWhatsAppEntryBox(it) }
+                    val remaining = currentBox?.text?.toString() ?: ""
+                    if (currentBox != null && remaining.isBlank()) {
+                        Log.d(TAG, "WhatsApp message verified sent!")
+                        shouldAutoClickWhatsApp = false
+                    } else {
+                        scheduleWhatsAppSendRetry(attempt + 1)
+                    }
+                }, 400)
+            } else {
+                scheduleWhatsAppSendRetry(attempt + 1)
+            }
+        }
+
+        private fun buildContactVariants(contact: String): List<String> {
+            val variants = linkedSetOf(contact.trim())
+            if (contact.contains(" ")) {
+                variants.add(contact.trim().split(" ").first())
+            }
+            val map = mapOf(
+                "विकास" to "vikas", "vikas" to "विकास",
+                "रितेश" to "ritesh", "ritesh" to "रितेश",
+                "अमित" to "amit", "amit" to "अमित",
+                "राहुल" to "rahul", "rahul" to "राहुल",
+                "राजन" to "rajan", "rajan" to "राजन",
+                "संजय" to "sanjay", "sanjay" to "संजय",
+                "पापा" to "papa", "papa" to "पापा",
+                "मम्मी" to "mummy", "mummy" to "मम्मी",
+                "शर्मा" to "sharma", "sharma" to "शर्मा",
+                "विश्वकर्मा" to "vishwakarma", "vishwakarma" to "विश्वकर्मा"
+            )
+            val words = contact.lowercase().split(" ").filter { it.isNotBlank() }
+            val alt = words.joinToString(" ") { map[it] ?: it }
+            if (alt.isNotBlank()) variants.add(alt)
+            words.firstOrNull()?.let { first -> map[first]?.let { variants.add(it) } }
+            return variants.toList()
         }
 
         private fun scheduleWhatsAppSearchRetry(attempt: Int) {
-            if (!shouldSearchAndSendWhatsApp || attempt > 35) return
+            if (!shouldSearchAndSendWhatsApp || attempt > 40) return
             mainHandler.postDelayed({
                 val inst = instance
                 if (inst != null && shouldSearchAndSendWhatsApp) {
@@ -331,78 +412,89 @@ class MayaAccessibilityService : AccessibilityService() {
                         val message = targetWhatsAppMessage ?: "हाय"
 
                         if (root != null && !contact.isNullOrBlank()) {
-                            // Step 1: Check if contact or first name is directly visible in active chats (e.g. 'विकास शर्मा' or 'विकास')
-                            val contactVariations = mutableListOf(contact)
-                            if (contact.contains(" ")) {
-                                contactVariations.add(contact.split(" ").first())
-                            }
-                            if (contact.equals("विकास शर्मा", ignoreCase = true) || contact.equals("Vikas Sharma", ignoreCase = true)) {
-                                contactVariations.addAll(listOf("विकास शर्मा", "विकास", "Vikas Sharma", "Vikas"))
-                            } else if (contact.equals("रितेश विश्वकर्मा", ignoreCase = true) || contact.equals("Ritesh Vishwakarma", ignoreCase = true)) {
-                                contactVariations.addAll(listOf("रितेश विश्वकर्मा", "रितेश", "Ritesh Vishwakarma", "Ritesh"))
-                            }
-
-                            for (variant in contactVariations) {
-                                val directNodes = root.findAccessibilityNodeInfosByText(variant)
-                                val validChatNode = directNodes.firstOrNull { node ->
-                                    val text = node.text?.toString() ?: ""
-                                    val desc = node.contentDescription?.toString() ?: ""
-                                    text.contains(variant, ignoreCase = true) || desc.contains(variant, ignoreCase = true)
-                                }
-                                if (validChatNode != null) {
-                                    if (inst.performSafeClick(validChatNode)) {
-                                        Log.d(TAG, "Clicked visible WhatsApp chat '$variant' directly!")
-                                        shouldSearchAndSendWhatsApp = false
-                                        startWhatsAppSendWatcher(message)
-                                        return@postDelayed
-                                    }
-                                }
-                            }
-
-                            // Step 2: Search input field
-                            val searchInputs = root.findAccessibilityNodeInfosByViewId("com.whatsapp:id/search_input")
+                            // If chat entry box is ALREADY open (and no search input open), jump straight to typing & sending!
+                            val existingEntry = findWhatsAppEntryBox(root)
+                            val activeSearch = root.findAccessibilityNodeInfosByViewId("com.whatsapp:id/search_input")
                                 .ifEmpty { root.findAccessibilityNodeInfosByViewId("com.whatsapp:id/search_src_text") }
                                 .ifEmpty { root.findAccessibilityNodeInfosByViewId("com.whatsapp.w4b:id/search_input") }
 
-                            if (searchInputs.isNotEmpty()) {
-                                val input = searchInputs[0]
+                            if (existingEntry != null && activeSearch.isEmpty()) {
+                                Log.d(TAG, "WhatsApp chat window is open; starting send watcher for '$message'")
+                                shouldSearchAndSendWhatsApp = false
+                                startWhatsAppSendWatcher(message)
+                                return@postDelayed
+                            }
+
+                            val contactVariations = buildContactVariants(contact)
+
+                            // If search input is open, ensure text is set and wait for results
+                            if (activeSearch.isNotEmpty()) {
+                                val input = activeSearch[0]
                                 val currentText = input.text?.toString() ?: ""
-                                if (!currentText.equals(contact, ignoreCase = true)) {
+                                val hintText = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) input.hintText?.toString() ?: "" else ""
+                                if (currentText.isBlank() || currentText == hintText || !currentText.equals(contact, ignoreCase = true)) {
                                     val args = Bundle().apply {
                                         putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, contact)
                                     }
                                     input.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                                    mainHandler.postDelayed({ scheduleWhatsAppSearchRetry(attempt + 1) }, 550)
+                                    return@postDelayed
                                 }
 
-                                mainHandler.postDelayed({
-                                    val activeRoot = inst.rootInActiveWindow ?: return@postDelayed
-                                    var results = activeRoot.findAccessibilityNodeInfosByText(contact)
-                                    if (results.isEmpty() && contact.contains(" ")) {
-                                        val firstName = contact.split(" ").first()
-                                        results = activeRoot.findAccessibilityNodeInfosByText(firstName)
+                                // Pick first matching contact row (MUST NOT be EditText)
+                                for (variant in contactVariations) {
+                                    val results = root.findAccessibilityNodeInfosByText(variant)
+                                    val matchedRow = results.firstOrNull { node ->
+                                        val isEditText = node.className?.toString()?.contains("EditText") == true
+                                        val b = Rect()
+                                        node.getBoundsInScreen(b)
+                                        !isEditText && node != input && b.top > 180
                                     }
-                                    for (resNode in results) {
-                                        if (resNode != input && inst.performSafeClick(resNode)) {
-                                            Log.d(TAG, "Clicked search result for '$contact'")
-                                            shouldSearchAndSendWhatsApp = false
-                                            startWhatsAppSendWatcher(message)
-                                            return@postDelayed
-                                        }
+                                    if (matchedRow != null && inst.performSafeClick(matchedRow)) {
+                                        Log.d(TAG, "Clicked WhatsApp search result '$variant'")
+                                        // Wait 450ms for chat window to open before stopping search watcher
+                                        mainHandler.postDelayed({
+                                            val newRoot = inst.rootInActiveWindow
+                                            if (newRoot != null && findWhatsAppEntryBox(newRoot) != null) {
+                                                shouldSearchAndSendWhatsApp = false
+                                                startWhatsAppSendWatcher(message)
+                                            } else {
+                                                scheduleWhatsAppSearchRetry(attempt + 1)
+                                            }
+                                        }, 450)
+                                        return@postDelayed
                                     }
-                                    // Fallback: tap top item in WhatsApp search results list
-                                    val firstResultY = (inst.resources.displayMetrics.density * 135f)
-                                    val centerX = inst.resources.displayMetrics.widthPixels * 0.45f
-                                    if (dispatchGestureClick(centerX, firstResultY)) {
-                                        Log.d(TAG, "Dispatched physical click on top WhatsApp search result")
-                                        shouldSearchAndSendWhatsApp = false
-                                        startWhatsAppSendWatcher(message)
-                                    }
-                                }, 500)
-                                return@postDelayed
+                                }
                             } else {
-                                // Step 3: Open Search
+                                // Not in search yet: first check visible chat rows (skipping EditTexts)
+                                for (variant in contactVariations) {
+                                    val directNodes = root.findAccessibilityNodeInfosByText(variant)
+                                    val validChatNode = directNodes.firstOrNull { node ->
+                                        val isEditText = node.className?.toString()?.contains("EditText") == true
+                                        val b = Rect()
+                                        node.getBoundsInScreen(b)
+                                        val txt = node.text?.toString() ?: ""
+                                        !isEditText && b.top > 180 && txt.contains(variant, ignoreCase = true)
+                                    }
+                                    if (validChatNode != null && inst.performSafeClick(validChatNode)) {
+                                        Log.d(TAG, "Clicked visible WhatsApp chat '$variant'")
+                                        mainHandler.postDelayed({
+                                            val newRoot = inst.rootInActiveWindow
+                                            if (newRoot != null && findWhatsAppEntryBox(newRoot) != null) {
+                                                shouldSearchAndSendWhatsApp = false
+                                                startWhatsAppSendWatcher(message)
+                                            } else {
+                                                scheduleWhatsAppSearchRetry(attempt + 1)
+                                            }
+                                        }, 450)
+                                        return@postDelayed
+                                    }
+                                }
+
+                                // Open WhatsApp Search bar
                                 val searchButtons = root.findAccessibilityNodeInfosByViewId("com.whatsapp:id/menuitem_search")
                                     .ifEmpty { root.findAccessibilityNodeInfosByViewId("com.whatsapp:id/search_holder") }
+                                    .ifEmpty { root.findAccessibilityNodeInfosByViewId("com.whatsapp:id/search_bar") }
                                     .ifEmpty { root.findAccessibilityNodeInfosByViewId("com.whatsapp.w4b:id/menuitem_search") }
 
                                 if (searchButtons.isNotEmpty()) {
@@ -410,6 +502,7 @@ class MayaAccessibilityService : AccessibilityService() {
                                 } else {
                                     val descNodes = root.findAccessibilityNodeInfosByText("Search")
                                         .ifEmpty { root.findAccessibilityNodeInfosByText("खोजें") }
+                                        .ifEmpty { root.findAccessibilityNodeInfosByText("Ask Meta AI or Search") }
                                     if (descNodes.isNotEmpty()) {
                                         inst.performSafeClick(descNodes[0])
                                     }
@@ -421,7 +514,7 @@ class MayaAccessibilityService : AccessibilityService() {
                     }
                     scheduleWhatsAppSearchRetry(attempt + 1)
                 }
-            }, 300)
+            }, 350)
         }
 
         private fun scheduleGeminiPromptRetry(attempt: Int) {
@@ -530,38 +623,171 @@ class MayaAccessibilityService : AccessibilityService() {
             }, 400)
         }
 
+        private fun findInstagramComposerBox(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+            val composerIds = listOf(
+                "com.instagram.android:id/row_thread_composer_edittext",
+                "com.instagram.android:id/composer_edittext",
+                "com.instagram.android:id/message_composer_edittext"
+            )
+            for (id in composerIds) {
+                val nodes = root.findAccessibilityNodeInfosByViewId(id)
+                if (nodes.isNotEmpty()) return nodes[0]
+            }
+            val editables = mutableListOf<AccessibilityNodeInfo>()
+            collectEditableNodes(root, editables)
+            return editables.firstOrNull { node ->
+                val b = Rect()
+                node.getBoundsInScreen(b)
+                val res = node.viewIdResourceName?.lowercase() ?: ""
+                val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.hintText?.toString()?.lowercase() ?: "" else ""
+                val text = node.text?.toString()?.lowercase() ?: ""
+                !res.contains("search") &&
+                    (b.top > 700 || hint.contains("message") || hint.contains("मैसेज") || text.contains("message"))
+            }
+        }
+
         private fun scheduleInstagramSendRetry(attempt: Int) {
-            if (!shouldAutoClickInstagram || attempt > 30) return
+            if (!shouldAutoClickInstagram || attempt > 45) return
             mainHandler.postDelayed({
                 val inst = instance
-                val message = targetInstagramMessage
+                val message = targetInstagramMessage ?: "हाय"
+                val targetUser = targetInstagramUser ?: ""
                 if (inst != null && shouldAutoClickInstagram) {
                     try {
                         val root = inst.rootInActiveWindow
                         if (root != null) {
-                            if (!message.isNullOrBlank()) {
-                                val editBoxes = root.findAccessibilityNodeInfosByViewId("com.instagram.android:id/row_thread_composer_edittext")
-                                    .ifEmpty { root.findAccessibilityNodeInfosByViewId("com.instagram.android:id/composer_edittext") }
-                                var boxNode = editBoxes.firstOrNull() ?: findFirstEditableNode(root)
+                            // Step 1: Check if we are ALREADY inside a DM chat thread
+                            val composerBox = findInstagramComposerBox(root)
+                            if (composerBox != null) {
+                                val currentText = composerBox.text?.toString() ?: ""
+                                val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) composerBox.hintText?.toString() ?: "" else ""
+                                val needsText = currentText.isBlank() || currentText.equals(hint, ignoreCase = true) ||
+                                    currentText.equals("Message...", ignoreCase = true) || currentText.equals("मैसेज...", ignoreCase = true)
 
-                                if (boxNode != null) {
-                                    inst.performSafeClick(boxNode)
-                                    val currentText = boxNode.text?.toString() ?: ""
-                                    if (currentText.isBlank()) {
-                                        val args = Bundle().apply {
-                                            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, message)
+                                if (needsText) {
+                                    inst.performSafeClick(composerBox)
+                                    composerBox.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                                    val args = Bundle().apply {
+                                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, message)
+                                    }
+                                    val setOk = composerBox.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                                    if (!setOk || composerBox.text.isNullOrBlank()) {
+                                        try {
+                                            val clipboard = inst.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            clipboard?.setPrimaryClip(ClipData.newPlainText("InstagramMsg", message))
+                                            composerBox.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                                        } catch (_: Exception) {}
+                                    }
+                                    mainHandler.postDelayed({
+                                        val refreshedRoot = inst.rootInActiveWindow ?: return@postDelayed
+                                        if (inst.searchAndClickInstagramSend(refreshedRoot)) {
+                                            mainHandler.postDelayed({
+                                                val verifyRoot = inst.rootInActiveWindow
+                                                val verifyBox = verifyRoot?.let { findInstagramComposerBox(it) }
+                                                if (verifyBox != null && verifyBox.text.isNullOrBlank()) {
+                                                    Log.d(TAG, "Instagram DM verified sent!")
+                                                    shouldAutoClickInstagram = false
+                                                } else {
+                                                    scheduleInstagramSendRetry(attempt + 1)
+                                                }
+                                            }, 400)
+                                        } else {
+                                            scheduleInstagramSendRetry(attempt + 1)
                                         }
-                                        boxNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-                                        boxNode.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                                    }, 220)
+                                    return@postDelayed
+                                } else {
+                                    if (inst.searchAndClickInstagramSend(root)) {
+                                        shouldAutoClickInstagram = false
+                                        return@postDelayed
                                     }
                                 }
                             }
 
-                            val clicked = inst.searchAndClickInstagramSend(root)
-                            if (clicked) {
-                                Log.d(TAG, "Instagram send button clicked on retry $attempt")
-                                shouldAutoClickInstagram = false
+                            // Step 2: Check if a Profile screen has a "Message" button
+                            val msgButtons = root.findAccessibilityNodeInfosByText("Message")
+                                .ifEmpty { root.findAccessibilityNodeInfosByText("मैसेज") }
+                            val profileMsgBtn = msgButtons.firstOrNull { node ->
+                                val isEditText = node.className?.toString()?.contains("EditText") == true
+                                val txt = node.text?.toString()?.trim()?.lowercase() ?: ""
+                                !isEditText && (txt == "message" || txt == "मैसेज" || txt == "संदेश")
+                            }
+                            if (profileMsgBtn != null && inst.performSafeClick(profileMsgBtn)) {
+                                Log.d(TAG, "Clicked Instagram profile Message button")
+                                scheduleInstagramSendRetry(attempt + 1)
                                 return@postDelayed
+                            }
+
+                            // Step 3: In Direct Inbox, find user directly OR search for user
+                            if (targetUser.isNotBlank() && !targetUser.equals("direct", ignoreCase = true)) {
+                                val userVariants = buildContactVariants(targetUser)
+
+                                // 3A. Check visible chat threads first (excluding EditTexts)
+                                for (variant in userVariants) {
+                                    val directMatches = root.findAccessibilityNodeInfosByText(variant)
+                                    val chatNode = directMatches.firstOrNull { node ->
+                                        val isEditText = node.className?.toString()?.contains("EditText") == true
+                                        val b = Rect()
+                                        node.getBoundsInScreen(b)
+                                        !isEditText && b.top > 240
+                                    }
+                                    if (chatNode != null && inst.performSafeClick(chatNode)) {
+                                        Log.d(TAG, "Opened Instagram chat row for '$variant'")
+                                        scheduleInstagramSendRetry(attempt + 1)
+                                        return@postDelayed
+                                    }
+                                }
+
+                                // 3B. Look for Instagram Search box in Inbox / Direct
+                                val searchBoxIds = listOf(
+                                    "com.instagram.android:id/search_edit_text",
+                                    "com.instagram.android:id/action_bar_search_edit_text",
+                                    "com.instagram.android:id/row_search_edit_text"
+                                )
+                                var searchBox: AccessibilityNodeInfo? = null
+                                for (id in searchBoxIds) {
+                                    val found = root.findAccessibilityNodeInfosByViewId(id)
+                                    if (found.isNotEmpty()) {
+                                        searchBox = found[0]
+                                        break
+                                    }
+                                }
+                                if (searchBox == null) {
+                                    val editables = mutableListOf<AccessibilityNodeInfo>()
+                                    collectEditableNodes(root, editables)
+                                    searchBox = editables.firstOrNull { node ->
+                                        val b = Rect()
+                                        node.getBoundsInScreen(b)
+                                        b.top in 100..600
+                                    }
+                                }
+
+                                if (searchBox != null) {
+                                    val currentSearch = searchBox.text?.toString() ?: ""
+                                    if (!instagramSearchTyped || !currentSearch.contains(targetUser, ignoreCase = true)) {
+                                        inst.performSafeClick(searchBox)
+                                        val args = Bundle().apply {
+                                            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, targetUser)
+                                        }
+                                        searchBox.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                                        instagramSearchTyped = true
+                                        mainHandler.postDelayed({ scheduleInstagramSendRetry(attempt + 1) }, 750)
+                                        return@postDelayed
+                                    }
+                                } else {
+                                    // 3C. Tap search bar / search placeholder or top-right Direct Inbox button
+                                    val inboxButtons = root.findAccessibilityNodeInfosByViewId("com.instagram.android:id/action_bar_inbox_button")
+                                        .ifEmpty { root.findAccessibilityNodeInfosByText("Search") }
+                                        .ifEmpty { root.findAccessibilityNodeInfosByText("खोजें") }
+                                        .ifEmpty { root.findAccessibilityNodeInfosByText("Messages") }
+                                    if (inboxButtons.isNotEmpty()) {
+                                        inst.performSafeClick(inboxButtons[0])
+                                    } else if (attempt == 1) {
+                                        // Tap top-right DM icon on Home screen if still on feed
+                                        val dm = inst.resources.displayMetrics
+                                        dispatchGestureClick(dm.widthPixels * 0.90f, dm.heightPixels * 0.08f)
+                                    }
+                                }
                             }
                         }
                     } catch (e: Exception) {
@@ -569,7 +795,83 @@ class MayaAccessibilityService : AccessibilityService() {
                     }
                     scheduleInstagramSendRetry(attempt + 1)
                 }
-            }, 350)
+            }, 400)
+        }
+
+        private fun schedulePlayStoreInstallRetry(attempt: Int) {
+            if (!shouldAutoClickPlayStoreInstall || attempt > 30) return
+            mainHandler.postDelayed({
+                val inst = instance
+                if (inst != null && shouldAutoClickPlayStoreInstall) {
+                    try {
+                        val root = inst.rootInActiveWindow
+                        if (root != null) {
+                            val labels = listOf("Install", "इंस्टॉल करें", "इंस्टॉल", "Update", "अपडेट करें")
+                            for (label in labels) {
+                                val nodes = root.findAccessibilityNodeInfosByText(label)
+                                val target = nodes.firstOrNull { node ->
+                                    val txt = node.text?.toString()?.trim() ?: ""
+                                    txt.equals(label, ignoreCase = true)
+                                }
+                                if (target != null && inst.performSafeClick(target)) {
+                                    Log.d(TAG, "Clicked Play Store '$label' button!")
+                                    shouldAutoClickPlayStoreInstall = false
+                                    return@postDelayed
+                                }
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Error in schedulePlayStoreInstallRetry", e)
+                    }
+                    schedulePlayStoreInstallRetry(attempt + 1)
+                }
+            }, 450)
+        }
+
+        private fun scheduleAiStudioPromptRetry(attempt: Int) {
+            if (!shouldPasteAiStudioPrompt || attempt > 30) return
+            mainHandler.postDelayed({
+                val inst = instance
+                val prompt = targetAiStudioPrompt
+                if (inst != null && shouldPasteAiStudioPrompt && !prompt.isNullOrBlank()) {
+                    try {
+                        val root = inst.rootInActiveWindow
+                        if (root != null) {
+                            val editables = mutableListOf<AccessibilityNodeInfo>()
+                            collectEditableNodes(root, editables)
+                            val promptBox = editables.firstOrNull { node ->
+                                val res = node.viewIdResourceName?.lowercase() ?: ""
+                                !res.contains("url_bar") && !res.contains("omnibox")
+                            }
+                            if (promptBox != null) {
+                                inst.performSafeClick(promptBox)
+                                val args = Bundle().apply {
+                                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, prompt)
+                                }
+                                promptBox.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                                promptBox.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                                mainHandler.postDelayed({
+                                    val activeRoot = inst.rootInActiveWindow ?: return@postDelayed
+                                    val buildBtns = activeRoot.findAccessibilityNodeInfosByText("Build")
+                                        .ifEmpty { activeRoot.findAccessibilityNodeInfosByText("Run") }
+                                        .ifEmpty { activeRoot.findAccessibilityNodeInfosByText("Send") }
+                                    for (btn in buildBtns) {
+                                        if (inst.performSafeClick(btn)) {
+                                            shouldPasteAiStudioPrompt = false
+                                            return@postDelayed
+                                        }
+                                    }
+                                    shouldPasteAiStudioPrompt = false
+                                }, 350)
+                                return@postDelayed
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Error in scheduleAiStudioPromptRetry", e)
+                    }
+                    scheduleAiStudioPromptRetry(attempt + 1)
+                }
+            }, 450)
         }
 
         private fun findFirstEditableNode(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
@@ -612,19 +914,8 @@ class MayaAccessibilityService : AccessibilityService() {
         try {
             val packageName = event.packageName?.toString() ?: ""
 
-            // WhatsApp auto-click send
-            if (shouldAutoClickWhatsApp && packageName.contains("whatsapp")) {
-                val root = rootInActiveWindow
-                if (root != null) {
-                    val clicked = searchAndClickSendButton(root)
-                    if (clicked) {
-                        Log.d(TAG, "WhatsApp Send button clicked from event!")
-                        shouldAutoClickWhatsApp = false
-                    }
-                }
-            }
-
-            // WhatsApp search & send flow
+            // Note: WhatsApp typing & send is coordinated by scheduleWhatsAppSearchRetry / scheduleWhatsAppSendRetry
+            // so we NEVER accidentally click the empty Voice Note mic icon prematurely!
             if (shouldSearchAndSendWhatsApp && packageName.contains("whatsapp")) {
                 scheduleWhatsAppSearchRetry(0)
             }
@@ -634,16 +925,14 @@ class MayaAccessibilityService : AccessibilityService() {
                 scheduleGeminiPromptRetry(0)
             }
 
-            // Instagram auto-click send
-            if (shouldAutoClickInstagram && packageName.contains("instagram")) {
-                val root = rootInActiveWindow
-                if (root != null) {
-                    val clicked = searchAndClickInstagramSend(root)
-                    if (clicked) {
-                        Log.d(TAG, "Instagram send clicked successfully!")
-                        shouldAutoClickInstagram = false
-                    }
-                }
+            // Play Store install click
+            if (shouldAutoClickPlayStoreInstall && packageName.contains("vending")) {
+                schedulePlayStoreInstallRetry(0)
+            }
+
+            // AI Studio prompt paste in browser
+            if (shouldPasteAiStudioPrompt && (packageName.contains("chrome") || packageName.contains("browser"))) {
+                scheduleAiStudioPromptRetry(0)
             }
         } catch (e: Throwable) {
             // Never let any exception bubble up to Android OS to prevent "malfunctioning" state!
@@ -653,26 +942,40 @@ class MayaAccessibilityService : AccessibilityService() {
 
     // --- WhatsApp Automation ---
 
-    fun searchAndClickSendButton(node: AccessibilityNodeInfo): Boolean {
+    private fun isVoiceRecordButton(node: AccessibilityNodeInfo): Boolean {
+        val desc = node.contentDescription?.toString()?.lowercase() ?: ""
+        val txt = node.text?.toString()?.lowercase() ?: ""
+        return desc.contains("voice") || desc.contains("audio") || desc.contains("record") ||
+                desc.contains("mic") || desc.contains("वॉयस") || desc.contains("माइक") ||
+                desc.contains("रिकॉर्ड") || txt.contains("voice")
+    }
+
+    fun searchAndClickSendButton(node: AccessibilityNodeInfo, allowVoiceButtonFallback: Boolean = false): Boolean {
         try {
-            val idsToTry = listOf(
+            val strictSendIds = listOf(
                 "com.whatsapp:id/send",
                 "com.whatsapp:id/entry_send_button",
                 "com.whatsapp:id/send_button",
-                "com.whatsapp:id/voice_note_or_send_button",
                 "com.whatsapp.w4b:id/send",
                 "com.whatsapp.w4b:id/entry_send_button",
                 "com.whatsapp:id/send_button_container",
                 "com.whatsapp:id/btn_send",
-                "com.whatsapp:id/floating_action_button",
-                "com.whatsapp:id/fab",
                 "com.whatsapp:id/send_fab"
             )
-            for (id in idsToTry) {
+            for (id in strictSendIds) {
                 val sendButtons = node.findAccessibilityNodeInfosByViewId(id)
                 for (button in sendButtons) {
-                    if (performSafeClick(button)) {
+                    if (!isVoiceRecordButton(button) && performSafeClick(button)) {
                         return true
+                    }
+                }
+            }
+            if (allowVoiceButtonFallback) {
+                val sharedIds = listOf("com.whatsapp:id/voice_note_or_send_button")
+                for (id in sharedIds) {
+                    val btns = node.findAccessibilityNodeInfosByViewId(id)
+                    for (btn in btns) {
+                        if (!isVoiceRecordButton(btn) && performSafeClick(btn)) return true
                     }
                 }
             }
@@ -685,13 +988,15 @@ class MayaAccessibilityService : AccessibilityService() {
 
     private fun recursiveSearchAndClickSend(node: AccessibilityNodeInfo): Boolean {
         try {
-            val desc = node.contentDescription?.toString()?.lowercase() ?: ""
-            val text = node.text?.toString()?.lowercase() ?: ""
+            if (!isVoiceRecordButton(node)) {
+                val desc = node.contentDescription?.toString()?.lowercase() ?: ""
+                val text = node.text?.toString()?.lowercase() ?: ""
 
-            if (desc == "send" || desc == "send message" || desc == "भेजें" ||
-                desc.contains("bheje") || desc.contains("sandesh") || desc == "envio" || text == "send" || text == "भेजें"
-            ) {
-                if (performSafeClick(node)) return true
+                if (desc == "send" || desc == "send message" || desc == "भेजें" ||
+                    desc.contains("bheje") || desc.contains("sandesh") || desc == "envio" || text == "send" || text == "भेजें"
+                ) {
+                    if (performSafeClick(node)) return true
+                }
             }
 
             for (i in 0 until node.childCount) {
@@ -712,6 +1017,7 @@ class MayaAccessibilityService : AccessibilityService() {
         try {
             val sendIds = listOf(
                 "com.instagram.android:id/row_thread_composer_button_send",
+                "com.instagram.android:id/row_thread_composer_send_button",
                 "com.instagram.android:id/action_bar_button_action",
                 "com.instagram.android:id/button_send"
             )
@@ -723,8 +1029,10 @@ class MayaAccessibilityService : AccessibilityService() {
             }
 
             val descNodes = root.findAccessibilityNodeInfosByText("Send")
+                .ifEmpty { root.findAccessibilityNodeInfosByText("भेजें") }
             for (node in descNodes) {
-                if (performSafeClick(node)) return true
+                val isEditText = node.className?.toString()?.contains("EditText") == true
+                if (!isEditText && performSafeClick(node)) return true
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error in searchAndClickInstagramSend", e)

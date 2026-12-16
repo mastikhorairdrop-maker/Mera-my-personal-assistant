@@ -40,6 +40,7 @@ class MainActivity : ComponentActivity() {
         Log.i("MayaDiagnostic", "MainActivity onCreate started")
         com.example.live.MayaSpeaker.init(this)
         com.example.memory.MayaMemoryManager.init(this)
+        com.example.memory.EmotionalPatternManager.init(this)
 
         checkPermissions()
         handleAssistantIntent(intent)

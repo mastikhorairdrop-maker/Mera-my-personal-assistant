@@ -42,6 +42,15 @@ class LiveSessionManager(
     val messages: StateFlow<List<String>> = _messages.asStateFlow()
 
     private var webSocket: WebSocket? = null
+    @Volatile
+    private var isConnecting = false
+    @Volatile
+    private var isManuallyStopped = false
+    @Volatile
+    private var hasGreetedInSession = false
+    private var reconnectAttempts = 0
+    private var reconnectJob: Job? = null
+
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
@@ -57,13 +66,13 @@ class LiveSessionManager(
         putJsonArray("functionDeclarations") {
             add(buildJsonObject {
                 put("name", "openApp")
-                put("description", "Open an application package, like WhatsApp, Instagram, YouTube, Camera, Calculator, or Settings")
+                put("description", "Open any application on the phone, like Google Chrome, Play Store, WhatsApp, Instagram, YouTube, Gmail, Maps, Camera, Calculator, or Settings")
                 putJsonObject("parameters") {
                     put("type", "OBJECT")
                     putJsonObject("properties") {
                         putJsonObject("packageName") {
                             put("type", "STRING")
-                            put("description", "Name of the app (e.g. 'WhatsApp', 'Instagram', 'YouTube', 'Camera', 'Settings')")
+                            put("description", "Name of the app (e.g. 'Google Chrome', 'Play Store', 'WhatsApp', 'Instagram', 'YouTube', 'Camera', 'Settings')")
                         }
                     }
                     putJsonArray("required") { add("packageName") }
@@ -107,7 +116,7 @@ class LiveSessionManager(
             })
             add(buildJsonObject {
                 put("name", "sendInstagramMessage")
-                put("description", "Send a direct message to a user on Instagram.")
+                put("description", "Send a direct message to any user on Instagram.")
                 putJsonObject("parameters") {
                     put("type", "OBJECT")
                     putJsonObject("properties") {
@@ -147,13 +156,13 @@ class LiveSessionManager(
             })
             add(buildJsonObject {
                 put("name", "searchYouTube")
-                put("description", "Search for a song, music video, or query on YouTube and automatically play the first video result.")
+                put("description", "Search for a song, cartoon, or video on YouTube and automatically play the first video result. Pass ONLY the pure clean search keywords (e.g., 'कार्टून वीडियो' or 'Kesariya'), never full command phrases like 'YouTube par lagao'.")
                 putJsonObject("parameters") {
                     put("type", "OBJECT")
                     putJsonObject("properties") {
                         putJsonObject("query") {
                             put("type", "STRING")
-                            put("description", "The search query or song title (e.g. 'Arijit Singh new song', 'Kesariya', 'comedy video')")
+                            put("description", "Pure search topic or song title ONLY (e.g. 'कार्टून वीडियो', 'Arijit Singh songs', 'comedy video')")
                         }
                     }
                     putJsonArray("required") { add("query") }
@@ -161,13 +170,13 @@ class LiveSessionManager(
             })
             add(buildJsonObject {
                 put("name", "playSongOnYouTube")
-                put("description", "Search and auto-play a song on YouTube hands-free.")
+                put("description", "Search and auto-play a song on YouTube hands-free. Pass ONLY the clean song or artist name.")
                 putJsonObject("parameters") {
                     put("type", "OBJECT")
                     putJsonObject("properties") {
                         putJsonObject("songName") {
                             put("type", "STRING")
-                            put("description", "The song name to play on YouTube")
+                            put("description", "Pure song name ONLY (no 'YouTube par bajao')")
                         }
                     }
                     putJsonArray("required") { add("songName") }
@@ -416,11 +425,65 @@ class LiveSessionManager(
                     putJsonArray("required") { add("mode") }
                 }
             })
+            add(buildJsonObject {
+                put("name", "buildAppInAiStudio")
+                put("description", "Open Google AI Studio and paste an app-building prompt when the user asks to build an app using AI Studio.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("prompt") {
+                            put("type", "STRING")
+                            put("description", "The app description or prompt to build in Google AI Studio")
+                        }
+                    }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "downloadAppFromPlayStore")
+                put("description", "Open Google Play Store for an app and tap Install when the user asks to download or install an app from Play Store.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("appName") {
+                            put("type", "STRING")
+                            put("description", "Name of the app to download from Play Store")
+                        }
+                    }
+                    putJsonArray("required") { add("appName") }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "createYouTubeStoryVideo")
+                put("description", "Generate an AI story script, synthesize Hindi voiceover, and render a complete MP4 video for the user's YouTube channel.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("topic") {
+                            put("type", "STRING")
+                            put("description", "Story or video topic for the YouTube channel")
+                        }
+                    }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "runAutonomousTask")
+                put("description", "Execute ANY large multi-step task autonomously step-by-step on the user's phone (e.g. ordering items on Flipkart/Amazon/Zomato/Swiggy, applying size/price filters, searching and filling multi-step forms in Chrome or any app, navigating complex app flows automatically).")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("goal") {
+                            put("type", "STRING")
+                            put("description", "The full detailed multi-step task goal from the user")
+                        }
+                    }
+                    putJsonArray("required") { add("goal") }
+                }
+            })
         }
     }
 
-    fun startSession() {
-        if (webSocket != null) return
+    fun startSession(silentReconnect: Boolean = false) {
+        if (webSocket != null || isConnecting) return
 
         val prefs = context.getSharedPreferences("ZoyaPrefs", Context.MODE_PRIVATE)
         val apiKey = prefs.getString("api_key", "")?.takeIf { it.isNotBlank() }
@@ -434,47 +497,87 @@ class LiveSessionManager(
             return
         }
 
+        isManuallyStopped = false
+        isConnecting = true
+        reconnectJob?.cancel()
         Log.i("MayaDiagnostic", "Connecting to Gemini Live API with Maya Voice...")
         val url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContent?key=$apiKey"
         val request = Request.Builder().url(url).build()
 
         webSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (this@LiveSessionManager.webSocket !== webSocket) {
+                    webSocket.close(1000, "Stale socket")
+                    return
+                }
+                isConnecting = false
+                reconnectAttempts = 0
                 Log.i("MayaDiagnostic", "WebSocket connection opened successfully.")
-                addMessage("Connected to Maya Live")
+                if (!silentReconnect) {
+                    addMessage("Connected to Maya Live")
+                }
                 isSetupComplete = false
                 sendSetupMessage(webSocket)
                 _zoyaState.value = ZoyaState.LISTENING
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                handleServerMessage(text)
+                handleServerMessage(webSocket, text)
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
-                handleServerMessage(bytes.utf8())
+                handleServerMessage(webSocket, bytes.utf8())
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                val errorBody = response?.body?.string() ?: "No body"
+                val errorBody = try { response?.body?.string() } catch (_: Exception) { null } ?: "No body"
                 Log.w("MayaDiagnostic", "WebSocket connection reset or failed: ${t.message}, Response: $errorBody")
-                _zoyaState.value = ZoyaState.IDLE
+                if (this@LiveSessionManager.webSocket !== webSocket) {
+                    return
+                }
+                isConnecting = false
                 this@LiveSessionManager.webSocket = null
                 isSetupComplete = false
+                val wasWaitingForReply = (_zoyaState.value == ZoyaState.THINKING) || (pendingTextMessage != null)
+                _zoyaState.value = ZoyaState.IDLE
 
-                val friendlyMsg = when {
-                    t is java.net.SocketTimeoutException -> "नेटवर्क धीमा होने के कारण लाइव स्ट्रीम रीसेट हो गया है।"
-                    response?.code == 400 || response?.code == 403 -> "कृपया Settings में जाकर अपनी Gemini API Key सत्यापित करें।"
-                    else -> "लाइव स्ट्रीम रीसेट हो गया है।"
+                val isAuthError = response?.code == 400 || response?.code == 401 || response?.code == 403
+                if (isAuthError) {
+                    addMessage("Maya: कृपया Settings में जाकर अपनी Gemini API Key सत्यापित करें।")
+                    return
                 }
-                addMessage("Maya: $friendlyMsg")
+
+                if (wasWaitingForReply) {
+                    val friendlyMsg = if (t is java.net.SocketTimeoutException) {
+                        "नेटवर्क धीमा होने के कारण लाइव स्ट्रीम रीसेट हो गया है।"
+                    } else {
+                        "लाइव स्ट्रीम रीसेट हो गया है।"
+                    }
+                    addMessage("Maya: $friendlyMsg")
+                }
+
+                // Auto-reconnect silently on transient drops when Maya is active
+                if (!isManuallyStopped && !com.example.ZoyaForegroundService.isSleeping && reconnectAttempts < 3) {
+                    val delayMs = 3000L * (1 shl reconnectAttempts)
+                    reconnectAttempts++
+                    reconnectJob?.cancel()
+                    reconnectJob = scope.launch {
+                        kotlinx.coroutines.delay(delayMs)
+                        if (!isManuallyStopped && !com.example.ZoyaForegroundService.isSleeping) {
+                            startSession(silentReconnect = true)
+                        }
+                    }
+                }
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 Log.i("MayaDiagnostic", "WebSocket closed. Reason: $reason")
-                _zoyaState.value = ZoyaState.IDLE
-                isSetupComplete = false
-                this@LiveSessionManager.webSocket = null
+                if (this@LiveSessionManager.webSocket === webSocket) {
+                    isConnecting = false
+                    isSetupComplete = false
+                    this@LiveSessionManager.webSocket = null
+                    _zoyaState.value = ZoyaState.IDLE
+                }
             }
         })
     }
@@ -482,12 +585,17 @@ class LiveSessionManager(
     private fun sendInitialPrompt(ws: WebSocket) {
         val userName = UserSettingsManager.getUserName(context)
         val personality = UserSettingsManager.getPersonality(context)
-        val initialGreeting = when (personality) {
-            PersonalityMode.TEACHER -> "Hello Maya ma'am! Main $userName study karne aaya hoon, sweet teacher greeting boliye!"
-            PersonalityMode.GIRLFRIEND -> "Hello Maya! Babu $userName se sweet pyaar bhari romantic greeting bolo jaise video me bolti ho!"
-            PersonalityMode.BESTIE -> "Yo Maya! Main $userName hoon, mast friendly greeting do!"
-            PersonalityMode.ASSISTANT -> "Hello Maya! $userName is here, give a crisp assistant greeting."
-            PersonalityMode.FLIRTY -> "Hello Maya! Main $userName hoon, sweet flirty greeting karo!"
+        val followUpCheckIn = com.example.memory.EmotionalPatternManager.getFollowUpEmpatheticGreeting(context)
+        val initialGreeting = if (!followUpCheckIn.isNullOrBlank()) {
+            "Hello Maya! $followUpCheckIn"
+        } else {
+            when (personality) {
+                PersonalityMode.TEACHER -> "Hello Maya ma'am! Main $userName study karne aaya hoon, sweet teacher greeting boliye!"
+                PersonalityMode.GIRLFRIEND -> "Hello Maya! Babu $userName se sweet pyaar bhari romantic greeting bolo jaise video me bolti ho!"
+                PersonalityMode.BESTIE -> "Yo Maya! Main $userName hoon, mast friendly greeting do!"
+                PersonalityMode.ASSISTANT -> "Hello Maya! $userName is here, give a crisp assistant greeting."
+                PersonalityMode.FLIRTY -> "Hello Maya! Main $userName hoon, sweet flirty greeting karo!"
+            }
         }
 
         val msg = buildJsonObject {
@@ -516,9 +624,15 @@ class LiveSessionManager(
     }
 
     fun stopSession() {
+        isManuallyStopped = true
+        isConnecting = false
+        hasGreetedInSession = false
+        reconnectJob?.cancel()
         watchdogJob?.cancel()
-        webSocket?.close(1000, "User stopped")
+        val ws = webSocket
         webSocket = null
+        isSetupComplete = false
+        ws?.close(1000, "User stopped")
         _zoyaState.value = ZoyaState.IDLE
     }
 
@@ -542,17 +656,24 @@ class LiveSessionManager(
         if (text.isBlank()) return
         addMessage("You: $text")
         com.example.memory.MayaMemoryManager.recordChatMessage("user", text)
+        com.example.memory.EmotionalPatternManager.recordUserUtterance(text)
         _zoyaState.value = ZoyaState.THINKING
 
-        if (webSocket == null || !isSetupComplete) {
+        val currentWs = webSocket
+        if (currentWs == null || !isSetupComplete) {
             pendingTextMessage = text
-            if (webSocket == null) {
-                startSession()
+            if (currentWs == null && !isConnecting) {
+                startSession(silentReconnect = true)
             }
             scheduleWatchdog(text)
             return
         }
 
+        sendTextOverSocket(currentWs, text)
+        scheduleWatchdog(text)
+    }
+
+    private fun sendTextOverSocket(ws: WebSocket, text: String) {
         val msg = buildJsonObject {
             putJsonObject("clientContent") {
                 putJsonArray("turns") {
@@ -566,8 +687,7 @@ class LiveSessionManager(
                 put("turnComplete", true)
             }
         }
-        webSocket?.send(msg.toString())
-        scheduleWatchdog(text)
+        ws.send(msg.toString())
     }
 
     fun sendAudioData(pcmData: ShortArray, length: Int) {
@@ -635,7 +755,9 @@ class LiveSessionManager(
         }
 
         com.example.memory.MayaMemoryManager.init(context)
+        com.example.memory.EmotionalPatternManager.init(context)
         val memoriesSummary = com.example.memory.MayaMemoryManager.getMemoriesSummaryForPrompt()
+        val empathySummary = com.example.memory.EmotionalPatternManager.getEmpathySummaryForPrompt(context)
 
         val systemPrompt = """
             You are $assistantName (माया), an ultra-responsive, affectionate, intelligent Indian AI voice companion on the user's phone.
@@ -656,6 +778,8 @@ class LiveSessionManager(
             $memoriesSummary
             - If $userName tells you an important fact, memory or says "Maya yeh baat yaad rakhna", call `rememberMemory(fact="...")`.
             - If $userName says "Hamaari baatein bhool jao" or "Yaadein mita do", call `clearAllMemories()`.
+
+            $empathySummary
             
             100% PHONE CONTROL & AUTOMATION TOOLS:
             1. WHATSAPP:
@@ -663,10 +787,15 @@ class LiveSessionManager(
                - Share contact: `shareContact(contactName, recipientName)`
             2. INSTAGRAM:
                - Send DM: `sendInstagramMessage(usernameOrName, message)`
-            3. YOUTUBE MUSIC & SONGS:
-               - Auto-play songs: `playSongOnYouTube(query)` / `searchYouTube(query)` (Auto-clicks first video)
-            4. CALLS & PHONE:
+            3. YOUTUBE MUSIC, VIDEOS & CREATOR:
+               - Auto-play songs/videos: `playSongOnYouTube(songName)` / `searchYouTube(query)` (ALWAYS pass ONLY pure topic/keywords like 'कार्टून वीडियो' or 'Kesariya', NEVER full command phrases like 'YouTube par lagao')
+               - AI YouTube Story Video: `createYouTubeStoryVideo(topic)` (Writes story + records Hindi voice + creates full MP4 video for user's YouTube channel)
+            4. CALLS, APPS, STORE & AUTONOMOUS MULTI-STEP AGENT:
                - Direct calls: `searchAndCallContact(contactName)`
+               - Open any app (Google Chrome, Play Store, Flipkart, Amazon, Gmail, Maps, etc.): `openApp(packageName)`
+               - Build app in AI Studio: `buildAppInAiStudio(prompt)`
+               - Download app from Play Store: `downloadAppFromPlayStore(appName)`
+               - MULTI-STEP AUTONOMOUS TASKS (Flipkart/Amazon shopping & size filters, Zomato/Swiggy orders, multi-step Chrome research, multi-screen app workflows): ALWAYS call `runAutonomousTask(goal="...")` so Maya executes every step automatically on screen with live step tracking!
             5. FLASHLIGHT, VOLUME, BRIGHTNESS, BATTERY:
                - `toggleTorch(state="on"|"off")`
                - `adjustVolume(direction="up"|"down"|"max"|"mute")`
@@ -697,7 +826,7 @@ class LiveSessionManager(
                     putJsonObject("speechConfig") {
                         putJsonObject("voiceConfig") {
                             putJsonObject("prebuiltVoiceConfig") {
-                                put("voiceName", selectedVoice)
+                                put("voiceName", NaturalVoiceEngine.resolveGeminiVoiceName(selectedVoice))
                             }
                         }
                     }
@@ -719,18 +848,19 @@ class LiveSessionManager(
 
     private var isSetupComplete = false
 
-    private fun handleServerMessage(text: String) {
+    private fun handleServerMessage(ws: WebSocket, text: String) {
         try {
             val jsonMsg = json.parseToJsonElement(text).jsonObject
 
             if (jsonMsg.containsKey("setupComplete")) {
                 isSetupComplete = true
-                if (pendingTextMessage != null) {
-                    val pending = pendingTextMessage!!
+                val pending = pendingTextMessage
+                if (pending != null) {
                     pendingTextMessage = null
-                    sendTextMessage(pending)
-                } else {
-                    sendInitialPrompt(webSocket!!)
+                    sendTextOverSocket(ws, pending)
+                } else if (!hasGreetedInSession && !UserSettingsManager.getAssistantStandbyWakeMode(context)) {
+                    hasGreetedInSession = true
+                    sendInitialPrompt(ws)
                 }
             }
 
@@ -774,6 +904,7 @@ class LiveSessionManager(
             }
 
             if (jsonMsg.containsKey("toolCall")) {
+                watchdogJob?.cancel()
                 val toolCallObj = jsonMsg["toolCall"]?.jsonObject
                 val functionCalls = toolCallObj?.get("functionCalls")?.jsonArray
 
