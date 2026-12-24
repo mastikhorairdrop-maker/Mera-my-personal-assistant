@@ -71,6 +71,128 @@ class FastIntentEngine(
             return true
         }
 
+        // 0A-2. Two-Step Custom Voice Lock Password Challenge ("आबरा का डाबरा")
+        if (com.example.security.VoiceLockManager.isAwaiting()) {
+            val cancelUnlock = query.contains("cancel") || query.contains("कैंसिल") || query.contains("छोड़ो") || query.contains("बंद करो")
+            if (cancelUnlock) {
+                com.example.security.VoiceLockManager.cancelChallenge()
+                respondInstant(userText = rawText, reply = "ठीक है, वॉइस अनलॉक कैंसिल कर दिया।")
+                return true
+            }
+            val (_, msg) = com.example.security.VoiceLockManager.attemptUnlock(context, rawText)
+            respondInstant(userText = rawText, reply = msg)
+            return true
+        }
+
+        // Direct passphrase spoken while phone might be locked (single-shot convenience)
+        if (com.example.settings.UserSettingsManager.getVoiceLockEnabled(context) &&
+            com.example.security.VoiceLockManager.matchesPassphrase(context, rawText)
+        ) {
+            val (_, msg) = com.example.security.VoiceLockManager.attemptUnlock(context, rawText)
+            respondInstant(userText = rawText, reply = msg)
+            return true
+        }
+
+        // 0A-3. AdGuard Mode & Smart Full-Screen Ad Auto-Skipper ("AdGuard मोड चालू करो", "AdGuard बंद करो", "ऐड स्किप करो")
+        val isAdGuardCommand = query.contains("adguard") || query.contains("ad guard") ||
+            query.contains("edguard") || query.contains("add guard") ||
+            query.contains("एडगार्ड") || query.contains("ऐडगार्ड") ||
+            query.contains("ऐड गार्ड") || query.contains("एड गार्ड") ||
+            query.contains("adblock") || query.contains("ad block") ||
+            query.contains("ऐडब्लॉक") || query.contains("एडब्लॉक") ||
+            query.contains("ऐड ब्लॉक") || query.contains("एड ब्लॉक") ||
+            query.contains("ad protection") || query.contains("ऐड प्रोटेक्शन") ||
+            query.contains("auto skip") || query.contains("ऑटो ऐड स्किप") || query.contains("ऑटो स्किप")
+        if (isAdGuardCommand) {
+            val turnOff = query.contains("off") || query.contains("band") || query.contains("बंद") ||
+                query.contains("disable") || query.contains("stop") || query.contains("रोक") || query.contains("हटा")
+            if (turnOff) {
+                com.example.automation.AdSkipperManager.deactivateAdGuardMode(context)
+                respondInstant(
+                    userText = rawText,
+                    reply = "जी बाबू, AdGuard मोड बंद कर दिया है।"
+                )
+            } else {
+                val accessibilityReady = com.example.automation.AdSkipperManager.activateAdGuardMode(context, scanNow = true)
+                val reply = if (accessibilityReady) {
+                    "AdGuard मोड तुरंत चालू कर दिया गया है! अब सभी फुल-स्क्रीन ऐड अपने-आप स्किप होंगे।"
+                } else {
+                    "AdGuard मोड चालू कर दिया गया है! ऑटो ऐड स्किप के लिए कृपया Accessibility Service भी ऑन कर दीजिए।"
+                }
+                respondInstant(userText = rawText, reply = reply)
+            }
+            return true
+        }
+        if (query.contains("skip ad") || query.contains("skip this ad") || query.contains("close ad") ||
+            query.contains("ऐड स्किप") || query.contains("एड स्किप") || query.contains("ऐड हटाओ") ||
+            query.contains("एड हटाओ") || query.contains("ऐड बंद") || query.contains("विज्ञापन हटाओ") ||
+            query.contains("ad skip") || query.contains("ad hatao")
+        ) {
+            com.example.automation.AdSkipperManager.startManualSkipWatch(context) { _, resultMsg ->
+                MayaSpeaker.speak(resultMsg)
+            }
+            respondInstant(userText = rawText, reply = "जी, ऐड का क्लोज़ (×) बटन ढूँढकर स्किप कर रही हूँ!")
+            return true
+        }
+
+        // 0A-4. Smart Game-Playing AI Brain (Subway Surfers & Endless Runners)
+        if (query.contains("stop game") || query.contains("game band") || query.contains("game roko") ||
+            query.contains("गेम बंद") || query.contains("गेम रोको") || query.contains("खेलना बंद")
+        ) {
+            com.example.automation.GamePlayerAgent.stop("आपके कहने पर गेम AI बंद")
+            respondInstant(userText = rawText, reply = "ठीक है बाबू, गेम AI मोड बंद कर दिया है।")
+            return true
+        }
+        if (query.contains("subway") || query.contains("सबवे") || query.contains("temple run") ||
+            query.contains("game khel") || query.contains("play game") || query.contains("गेम खेलो") ||
+            query.contains("गेम खेल") || query.contains("game bot") || query.contains("गेम बॉट")
+        ) {
+            val targetGame = when {
+                query.contains("temple") || query.contains("टेम्पल") -> "Temple Run 2"
+                else -> "Subway Surfers"
+            }
+            val started = com.example.automation.GamePlayerAgent.start(context, targetGame, launchIfInstalled = true)
+            val reply = if (started) {
+                "$targetGame स्मार्ट विज़न AI चालू कर दिया है! अब मैं तीनों लेन देखकर डॉज, जंप और रोल करूँगी।"
+            } else {
+                "गेम AI चलाने के लिए कृपया पहले Accessibility Service चालू कर दीजिए!"
+            }
+            respondInstant(userText = rawText, reply = reply)
+            return true
+        }
+
+        // 0A-5. Incoming Call AI Auto-Answer & Call Control (replaces Equal AI)
+        if (query.contains("auto answer") || query.contains("कॉल ऑटो रिसीव") || query.contains("ai call answer") ||
+            query.contains("एआई कॉल") || query.contains("auto receive")
+        ) {
+            val turnOff = query.contains("off") || query.contains("band") || query.contains("बंद") || query.contains("disable")
+            com.example.settings.UserSettingsManager.setAiCallAutoAnswerEnabled(context, !turnOff)
+            respondInstant(
+                userText = rawText,
+                reply = if (turnOff) {
+                    "AI ऑटो कॉल रिसीव बंद कर दिया है।"
+                } else {
+                    "AI कॉल असिस्टेंट चालू हो गया है! आने वाली कॉल स्पीकर पर उठाकर मैं खुद बात करके संदेश नोट कर लूँगी।"
+                }
+            )
+            return true
+        }
+        if (query.contains("कॉल उठा") || query.contains("फोन उठा") || query.contains("answer call") ||
+            query.contains("pick up call") || query.contains("call uthao") || query.contains("phone uthao") ||
+            query.contains("receive call")
+        ) {
+            val (_, msg) = com.example.calling.MayaCallManager.answerIncomingCallWithAi(context)
+            respondInstant(userText = rawText, reply = msg)
+            return true
+        }
+        if (query.contains("कॉल काट") || query.contains("फोन काट") || query.contains("end call") ||
+            query.contains("hang up") || query.contains("call kaat") || query.contains("phone kaat")
+        ) {
+            val (_, msg) = com.example.calling.MayaCallManager.endActiveCall(context)
+            respondInstant(userText = rawText, reply = msg)
+            return true
+        }
+
         // 0B. Early E-Commerce & Multi-Step Order Router (e.g., Flipkart, Amazon, Meesho, Swiggy, Zomato, Uber)
         val hasShoppingOrOrderDomain = query.contains("flipkart") || query.contains("फ्लिपकार्ट") ||
             query.contains("amazon") || query.contains("अमेज़न") ||
@@ -293,19 +415,33 @@ class FastIntentEngine(
             }
         }
 
-        // 7. Voice Screen Unlock (Video 9 - Full Hardware Wake & Keyguard Dismiss)
-        if (query.contains("unlock") || query.contains("अनब्लॉक") || query.contains("खोल दो") || 
+        // 7. Custom Voice Lock Password Unlock (Two-step "आबरा का डाबरा" flow + Hardware Wake & PIN)
+        if (query.contains("unlock") || query.contains("अनलॉक") || query.contains("अनब्लॉक") || query.contains("खोल दो") ||
             query.contains("phone khol do") || query.contains("फोन खोलो") || query.contains("फोन खोल") ||
             query.contains("स्क्रीन खोलो") || query.contains("लॉक खोलो") || query.contains("screen kholo")
         ) {
-            val pin = com.example.settings.UserSettingsManager.getAutoUnlockPin(context)
-            val unlocked = MayaAccessibilityService.unlockScreenDirectly(context, pin)
-            val reply = if (unlocked) {
-                "जय श्री राम बॉस! स्क्रीन अनलॉक कर दी है। बताइए, अब क्या हुक्म है?"
+            val voiceLockOn = com.example.settings.UserSettingsManager.getVoiceLockEnabled(context)
+            if (voiceLockOn && !com.example.security.VoiceLockManager.matchesPassphrase(context, rawText)) {
+                val promptMsg = com.example.security.VoiceLockManager.beginPassphraseChallenge(context)
+                respondInstant(
+                    userText = rawText,
+                    reply = promptMsg,
+                    onDone = {
+                        ZoyaForegroundService.activeService?.wakeWordManager?.startCommandRecognition { spokenPass ->
+                            ZoyaForegroundService.activeService?.handleUserCommand(spokenPass)
+                        }
+                    }
+                )
             } else {
-                "जय श्री राम बॉस! हो गया, लॉक खुल गया? बताइए अब क्या करना है?"
+                val pin = com.example.settings.UserSettingsManager.getAutoUnlockPin(context)
+                val unlocked = MayaAccessibilityService.unlockScreenDirectly(context, pin)
+                val reply = if (unlocked) {
+                    "पासवर्ड सही है! स्क्रीन अनलॉक कर दी है।"
+                } else {
+                    "ऑटो-अनलॉक के लिए कृपया Accessibility Service चालू करें।"
+                }
+                respondInstant(userText = rawText, reply = reply)
             }
-            respondInstant(userText = rawText, reply = reply)
             return true
         }
 

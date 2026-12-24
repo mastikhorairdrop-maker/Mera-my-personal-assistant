@@ -814,4 +814,61 @@ object UserSettingsManager {
     fun setActiveEventTriggers(context: Context, triggers: Set<String>) {
         getPrefs(context).edit().putStringSet("active_event_triggers", triggers).apply()
     }
+
+    // --- Full-Screen Ad Auto-Skipper ---
+    fun getAdAutoSkipEnabled(context: Context): Boolean {
+        return getPrefs(context).getBoolean("ad_auto_skip_enabled", true)
+    }
+
+    fun setAdAutoSkipEnabled(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean("ad_auto_skip_enabled", enabled).apply()
+    }
+
+    // --- Custom Voice Lock Password ("आबरा का डाबरा") ---
+    fun getVoiceLockEnabled(context: Context): Boolean {
+        return getPrefs(context).getBoolean("voice_lock_enabled", true)
+    }
+
+    fun setVoiceLockEnabled(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean("voice_lock_enabled", enabled).apply()
+    }
+
+    fun getVoiceLockPassphrase(context: Context): String {
+        return getPrefs(context).getString("voice_lock_passphrase", "आबरा का डाबरा") ?: "आबरा का डाबरा"
+    }
+
+    fun setVoiceLockPassphrase(context: Context, phrase: String) {
+        val cleaned = phrase.trim().ifBlank { "आबरा का डाबरा" }
+        getPrefs(context).edit().putString("voice_lock_passphrase", cleaned).apply()
+    }
+
+    // --- Smart Calling & Incoming Call AI Auto-Answer ---
+    fun getAiCallAutoAnswerEnabled(context: Context): Boolean {
+        return getPrefs(context).getBoolean("ai_call_auto_answer_enabled", false)
+    }
+
+    fun setAiCallAutoAnswerEnabled(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean("ai_call_auto_answer_enabled", enabled).apply()
+    }
+
+    fun getAiCallAnswerDelaySec(context: Context): Int {
+        return getPrefs(context).getInt("ai_call_answer_delay_sec", 4).coerceIn(1, 20)
+    }
+
+    fun setAiCallAnswerDelaySec(context: Context, seconds: Int) {
+        getPrefs(context).edit().putInt("ai_call_answer_delay_sec", seconds.coerceIn(1, 20)).apply()
+    }
+
+    fun getAiCallGreeting(context: Context): String {
+        val defaultGreeting = "नमस्ते, मैं माया बोल रही हूँ। अभी {name} थोड़ा व्यस्त हैं। कृपया बताइए, मैं आपका क्या संदेश नोट कर लूँ?"
+        return getPrefs(context).getString("ai_call_greeting_text", defaultGreeting) ?: defaultGreeting
+    }
+
+    fun setAiCallGreeting(context: Context, greeting: String) {
+        val cleaned = greeting.trim()
+        if (cleaned.isNotBlank()) {
+            getPrefs(context).edit().putString("ai_call_greeting_text", cleaned).apply()
+        }
+    }
 }
+

@@ -41,6 +41,8 @@ class MainActivity : ComponentActivity() {
         com.example.live.MayaSpeaker.init(this)
         com.example.memory.MayaMemoryManager.init(this)
         com.example.memory.EmotionalPatternManager.init(this)
+        com.example.calling.MayaCallManager.init(this)
+        com.example.automation.AdSkipperManager.init(this)
 
         checkPermissions()
         handleAssistantIntent(intent)
@@ -91,6 +93,10 @@ class MainActivity : ComponentActivity() {
             Manifest.permission.CALL_PHONE,
             Manifest.permission.READ_PHONE_STATE
         )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            permissions.add(Manifest.permission.ANSWER_PHONE_CALLS)
+            permissions.add(Manifest.permission.READ_CALL_LOG)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             permissions.add(Manifest.permission.POST_NOTIFICATIONS)
         }

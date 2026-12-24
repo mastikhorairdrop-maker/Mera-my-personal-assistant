@@ -934,6 +934,19 @@ class MayaAccessibilityService : AccessibilityService() {
             if (shouldPasteAiStudioPrompt && (packageName.contains("chrome") || packageName.contains("browser"))) {
                 scheduleAiStudioPromptRetry(0)
             }
+
+            // Smart Full-Screen Ad Auto-Skipper (skips Canva/AppLovin/Unity/AdMob ads without tapping Install/GET!)
+            if (!shouldAutoClickPlayStoreInstall &&
+                !shouldSearchAndSendWhatsApp &&
+                !shouldAutoClickInstagram &&
+                !com.example.automation.GamePlayerAgent.isRunning()
+            ) {
+                com.example.automation.AdSkipperManager.onAccessibilityScreenEvent(
+                    service = this,
+                    packageName = packageName,
+                    className = event.className?.toString() ?: ""
+                )
+            }
         } catch (e: Throwable) {
             // Never let any exception bubble up to Android OS to prevent "malfunctioning" state!
             Log.e(TAG, "Handled exception in onAccessibilityEvent", e)

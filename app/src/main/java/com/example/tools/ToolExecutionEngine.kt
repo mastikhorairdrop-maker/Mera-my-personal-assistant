@@ -224,6 +224,38 @@ class ToolExecutionEngine(private val context: Context) {
                     com.example.agent.MayaTaskAgent.startTask(context, goal)
                     "Started autonomous multi-step execution for: '$goal'"
                 }
+                "setAdGuardMode", "toggleAdGuard" -> {
+                    val enabled = args["enabled"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() ?: true
+                    if (enabled) {
+                        val ready = com.example.automation.AdSkipperManager.activateAdGuardMode(context, scanNow = true)
+                        if (ready) "AdGuard mode turned ON immediately and scanning screen."
+                        else "AdGuard mode enabled. Enable Accessibility Service for auto ad dismissal."
+                    } else {
+                        com.example.automation.AdSkipperManager.deactivateAdGuardMode(context)
+                        "AdGuard mode turned OFF."
+                    }
+                }
+                "skipAd", "closeAd" -> {
+                    com.example.automation.AdSkipperManager.startManualSkipWatch(context)
+                    "Scanning screen to skip full-screen ad safely."
+                }
+                "startGameBot", "playRunnerGame" -> {
+                    val game = args["gameName"]?.jsonPrimitive?.content ?: "Subway Surfers"
+                    val ok = com.example.automation.GamePlayerAgent.start(context, game, launchIfInstalled = true)
+                    if (ok) "Started smart vision game AI for $game." else "Accessibility service required to play games."
+                }
+                "stopGameBot" -> {
+                    com.example.automation.GamePlayerAgent.stop("Stopped via tool")
+                    "Game AI stopped."
+                }
+                "answerIncomingCall" -> {
+                    val (_, msg) = com.example.calling.MayaCallManager.answerIncomingCallWithAi(context)
+                    msg
+                }
+                "endActiveCall" -> {
+                    val (_, msg) = com.example.calling.MayaCallManager.endActiveCall(context)
+                    msg
+                }
                 else -> "Error: Tool $name not found."
             }
         } catch (e: Exception) {
@@ -492,6 +524,11 @@ class ToolExecutionEngine(private val context: Context) {
     }
 
     private fun callContact(nameOrNumber: String, useDialer: Boolean = false, simSlot: Int? = null): String {
+        if (simSlot == null) {
+            val (_, msg) = com.example.calling.MayaCallManager.placeOutgoingCall(context, nameOrNumber, forceDialer = useDialer)
+            return msg
+        }
+
         val isNumber = nameOrNumber.count { it.isDigit() } >= 7 || nameOrNumber.matches(Regex("^[0-9+\\-*#]+$"))
 
         val number = if (isNumber) {
@@ -508,7 +545,7 @@ class ToolExecutionEngine(private val context: Context) {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
 
-        if (!useDialer && simSlot != null) {
+        if (!useDialer) {
             try {
                 val slotIndex = simSlot - 1
                 callIntent.putExtra("com.android.phone.force.slot", true)
@@ -522,14 +559,14 @@ class ToolExecutionEngine(private val context: Context) {
                         callIntent.putExtra(android.telecom.TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, phoneAccounts[slotIndex])
                     }
                 }
-            } catch (e: Exception) {}
+            } catch (_: Exception) {}
         }
 
-        try {
+        return try {
             context.startActivity(callIntent)
-            return if (useDialer) "Opened dialer with $nameOrNumber ($number)" else "Calling $nameOrNumber ($number)..."
-        } catch (e: SecurityException) {
-            return "Missing CALL_PHONE permission."
+            if (useDialer) "Opened dialer with $nameOrNumber ($number)" else "Calling $nameOrNumber ($number)..."
+        } catch (_: SecurityException) {
+            com.example.calling.MayaCallManager.placeOutgoingCall(context, number, forceDialer = true).second
         }
     }
 

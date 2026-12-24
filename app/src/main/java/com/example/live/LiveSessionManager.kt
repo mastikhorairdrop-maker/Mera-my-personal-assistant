@@ -479,6 +479,65 @@ class LiveSessionManager(
                     putJsonArray("required") { add("goal") }
                 }
             })
+            add(buildJsonObject {
+                put("name", "setAdGuardMode")
+                put("description", "Turn AdGuard mode (built-in automatic full-screen ad blocker/skipper) ON or OFF immediately.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("enabled") {
+                            put("type", "BOOLEAN")
+                            put("description", "true to turn AdGuard mode ON, false to turn OFF")
+                        }
+                    }
+                    putJsonArray("required") { add("enabled") }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "skipAd")
+                put("description", "Automatically detect and dismiss full-screen interstitial or rewarded ads safely without tapping Install/GET.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {}
+                }
+            })
+            add(buildJsonObject {
+                put("name", "startGameBot")
+                put("description", "Start the smart real-time computer vision game AI to play endless runner games like Subway Surfers.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {
+                        putJsonObject("gameName") {
+                            put("type", "STRING")
+                            put("description", "Name of the game (e.g. Subway Surfers)")
+                        }
+                    }
+                }
+            })
+            add(buildJsonObject {
+                put("name", "stopGameBot")
+                put("description", "Stop the running game AI agent.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {}
+                }
+            })
+            add(buildJsonObject {
+                put("name", "answerIncomingCall")
+                put("description", "Answer an incoming phone call on speakerphone and talk politely with the caller to note their message.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {}
+                }
+            })
+            add(buildJsonObject {
+                put("name", "endActiveCall")
+                put("description", "End the active phone call.")
+                putJsonObject("parameters") {
+                    put("type", "OBJECT")
+                    putJsonObject("properties") {}
+                }
+            })
         }
     }
 

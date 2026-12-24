@@ -457,6 +457,48 @@ fun SettingsHubView(
 
         Spacer(modifier = Modifier.height(14.dp))
 
+        // SMART AUTOMATION SUITE SHORTCUT (Ad Skip, Game AI, Voice Lock, AI Calling)
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onNavigateToPhoneControl() }
+                .testTag("settings_smart_automation_card"),
+            shape = RoundedCornerShape(20.dp),
+            color = Color(0xFF14172B),
+            border = BorderStroke(1.dp, Color(0xFF00E5FF).copy(alpha = 0.65f))
+        ) {
+            Row(
+                modifier = Modifier.padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .background(Brush.linearGradient(listOf(Color(0xFF10B981), Color(0xFF0284C7))), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.AutoAwesome, contentDescription = "Smart Automation Suite", tint = Color.White)
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Ad Skip · Game AI · Voice Lock · Call AI",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                    Text(
+                        "ऐड स्किप, सबवे सर्फर्स AI, 'आबरा का डाबरा' लॉक व ऑटो कॉल",
+                        color = Color(0xFF4ADE80),
+                        fontSize = 11.sp
+                    )
+                }
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = Color.LightGray)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
         // Section: 👤 PERSONAL & ASSISTANT SETTINGS
         SectionHeader(title = "CORE SETTINGS", subtitle = "व्यक्तिगत और माया की मुख्य सेटिंग्स")
         Spacer(modifier = Modifier.height(8.dp))
@@ -2046,6 +2088,11 @@ fun PhoneControlScreen(onNavigateBack: () -> Unit) {
                 }
             }
         }
+
+        Spacer(modifier = Modifier.height(20.dp))
+
+        // 2B. SMART AUTOMATION SUITE: AD SKIP, GAME AI, VOICE LOCK, CALL AI
+        SmartAutomationHubSection()
 
         Spacer(modifier = Modifier.height(20.dp))
 

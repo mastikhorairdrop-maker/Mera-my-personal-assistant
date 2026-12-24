@@ -589,6 +589,71 @@ fun HomeScreen(onNavigateToChat: () -> Unit) {
                 )
             }
 
+            // ROW 3: SMART AUTOMATION SUITE (AdGuard Mode, Game AI, Voice Lock, Smart Call)
+            val liveGameState by com.example.automation.GamePlayerAgent.state.collectAsStateWithLifecycle()
+            val liveAdGuardActive by com.example.automation.AdSkipperManager.isAdGuardActive.collectAsStateWithLifecycle()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                QuickActionPill(
+                    icon = "🛡️",
+                    label = if (liveAdGuardActive) "AdGuard ON" else "AdGuard",
+                    modifier = Modifier.weight(1f).testTag("home_skip_ad_pill"),
+                    onClick = {
+                        val ready = com.example.automation.AdSkipperManager.activateAdGuardMode(context, scanNow = true)
+                        Toast.makeText(
+                            context,
+                            if (ready) "AdGuard मोड चालू हो गया!" else "AdGuard मोड ऑन! Accessibility भी चालू करें।",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                )
+                QuickActionPill(
+                    icon = "🎮",
+                    label = if (liveGameState.isRunning) "गेम STOP" else "गेम AI",
+                    modifier = Modifier.weight(1f).testTag("home_game_ai_pill"),
+                    onClick = {
+                        if (liveGameState.isRunning) {
+                            com.example.automation.GamePlayerAgent.stop()
+                        } else {
+                            val ok = com.example.automation.GamePlayerAgent.start(context, "Subway Surfers", launchIfInstalled = true)
+                            if (!ok) {
+                                Toast.makeText(context, "पहले Accessibility Service चालू करें", Toast.LENGTH_LONG).show()
+                                MayaAccessibilityService.openAccessibilitySettings(context)
+                            }
+                        }
+                    }
+                )
+                QuickActionPill(
+                    icon = "🔐",
+                    label = "वॉइस लॉक",
+                    modifier = Modifier.weight(1f).testTag("home_voice_lock_pill"),
+                    onClick = {
+                        val prompt = com.example.security.VoiceLockManager.beginPassphraseChallenge(context)
+                        Toast.makeText(context, prompt, Toast.LENGTH_SHORT).show()
+                        com.example.live.MayaSpeaker.speak(prompt, flush = true) {
+                            ZoyaForegroundService.activeService?.wakeWordManager?.startCommandRecognition { spoken ->
+                                ZoyaForegroundService.activeService?.handleUserCommand(spoken)
+                            }
+                        }
+                    }
+                )
+                QuickActionPill(
+                    icon = "📞",
+                    label = "कॉल AI",
+                    modifier = Modifier.weight(1f).testTag("home_call_ai_pill"),
+                    onClick = {
+                        showSettingsDialog = true
+                        Toast.makeText(
+                            context,
+                            "Phone Control खोलें → Smart Call & AI Auto-Answer",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                )
+            }
+
             // AUTONOMOUS MULTI-STEP AGENT STATUS CARD (Live Step-by-Step Tracker inside HomeScreen)
             AnimatedVisibility(visible = agentState.isActive || agentState.finalSummary != null) {
                 Surface(
